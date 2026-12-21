@@ -172,7 +172,7 @@ export interface DeviceSummary {
   resolutions: [number, number][]
   pixelSizeUm: number
   maxBitDepth: number
-  hardwareRoi?: boolean
+  hardwareRoi: boolean
   maxGain: number
 }
 

@@ -19,7 +19,7 @@ const DAYLIGHT: [number, number, number] = [1.53, 1.0, 1.71]
 export function Controls({ s, device, stats, patch, onWhiteBalanceOnce, onClearRoi, canOperate = true }: Props) {
   const maxGain = device?.maxGain ?? 16
   const resolutions = device?.resolutions ?? []
-  const hardwareRoi = device ? (device.hardwareRoi ?? true) : false
+  const hardwareRoi = device?.hardwareRoi ?? false
   const disabled = !canOperate || !device
   const bitDepthOptions: [8 | 12, string][] =
     device && device.maxBitDepth < 12

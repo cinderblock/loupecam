@@ -15,8 +15,8 @@ directly over USB, so it runs anywhere Rust and USB do, including ARM Linux boar
   camera becomes a network device that announces itself on the LAN (mDNS / DNS-SD).
 - **Desktop app** (Tauri): the same UI in a native window, backed by the same server.
 
-> Status: early. Developed and verified against an **AmScope MU1803-HS** (18 MP,
-> onsemi AR1820HS). Other ToupTek models use the same protocol family but need their
+> Status: early. Supports **AmScope MU1803-HS** and **MU1803** cameras (18 MP,
+> onsemi AR1820 family). Other ToupTek models use the same protocol family but need their
 > sensor programming captured (see [Adding a camera](#adding-a-camera)).
 
 ## Supported cameras
@@ -24,6 +24,13 @@ directly over USB, so it runs anywhere Rust and USB do, including ARM Linux boar
 | Model | USB ID | Sensor | Status |
 | --- | --- | --- | --- |
 | AmScope MU1803-HS | `0547:1142` | AR1820HS, 4912×3684, 1.25 µm | Working: all sizes, 8/12-bit, ROI, binning, speeds |
+| AmScope MU1803 | `0547:3018` (USB 3), `0547:4018` (USB 2) | AR1820, 4912×3684, 1.25 µm | RAW8; modern FPGA (5.2 tested); software image processing |
+
+The MU1803 uses slower sensor timings over USB 2. LoupeCam supports RAW8 and
+host-side image processing on this model; 12-bit transport, hardware ISP and
+hardware ROI are not enabled.
+Full-resolution captures use its native 8-bit samples; saving a 16-bit image does
+not add sensor precision.
 
 ## Install
 
@@ -64,13 +71,16 @@ signing key, which is compiled into the app, before anything is installed.
 Requirements: [Rust](https://rustup.rs) (stable) and, for the web UI and desktop app,
 [Bun](https://bun.sh).
 
+Recording tests enabled by `cargo test -p loupecam-server --features openh264`
+also require FFmpeg's `ffmpeg` and `ffprobe` executables on `PATH`.
+
 ```sh
 # Build the web UI once (served by `loupecam serve --web-ui`)
 cd apps/web && bun install && bun run build && cd ../..
 
 cargo run --release -p loupecam-cli -- list
 cargo run --release -p loupecam-cli -- info
-cargo run --release -p loupecam-cli -- snap --size 0 --mode raw12 -o photo.png
+cargo run --release -p loupecam-cli -- snap --size 0 --mode raw8 -o photo.png
 cargo run --release -p loupecam-cli -- serve --web-ui apps/web/dist
 # then open http://127.0.0.1:8080
 ```
@@ -90,6 +100,21 @@ Allow non-root access with the udev rule:
 sudo cp packaging/linux/99-loupecam.rules /etc/udev/rules.d/
 sudo udevadm control --reload && sudo udevadm trigger
 ```
+
+### Local CI
+
+Run the CI workflow with [act](https://nektosact.com/), Docker, and runner images
+configured for the workflow's Linux platforms:
+
+```sh
+act pull_request -W .github/workflows/ci.yml
+```
+
+On macOS, add `-P macos-latest=-self-hosted` to run macOS jobs natively. You can
+also put that flag in your personal `~/.actrc`.
+
+Unmapped platforms are skipped. A successful exit therefore does not establish
+that the full CI matrix passed; check which jobs actually ran.
 
 ## The `loupecam` command
 
@@ -124,9 +149,13 @@ simulated camera, so code and tests can run without the hardware.
 import loupecam
 
 with loupecam.open() as cam:
-    frame = cam.start(size=0, mode="raw12").read(timeout=2)
+    frame = cam.start(size=0, mode="raw8").read(timeout=5)
     frame.save("photo.png", white_balance="auto")
 ```
+
+These examples use Raw8, which both supported models provide. MU1803-HS also
+supports Raw12. Allow a longer frame timeout when using long exposures or slow
+readout modes.
 
 The develop options (demosaic, white balance, colour matrix, tone, orientation, bit
 depth) have the same names and defaults in every language.

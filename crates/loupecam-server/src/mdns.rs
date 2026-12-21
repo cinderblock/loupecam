@@ -58,7 +58,7 @@ impl Template {
     fn infos(&self, device: Option<&DeviceSummary>) -> mdns_sd::Result<Vec<ServiceInfo>> {
         let mut txt = BTreeMap::from([
             ("txtvers", "1".to_string()),
-            ("version", env!("CARGO_PKG_VERSION").to_string()),
+            ("version", loupecam_update::VERSION.to_string()),
             ("path", "/".to_string()),
             ("ui", if self.web_ui { "1" } else { "0" }.to_string()),
             ("auth", self.auth.announced().to_string()),
@@ -305,6 +305,7 @@ mod tests {
             resolutions: vec![],
             pixel_size_um: 1.25,
             max_bit_depth: 12,
+            hardware_roi: true,
             max_gain: 16.0,
         }
     }
@@ -335,6 +336,7 @@ mod tests {
             stats: watch::Sender::new(LiveStats::default()),
             frame: watch::Sender::new(None),
             calibration: watch::Sender::new(Default::default()),
+            frame_timeout: watch::Sender::new(crate::service::DEFAULT_FRAME_TIMEOUT),
         });
         let addr: SocketAddr = "0.0.0.0:48123".parse().unwrap();
         let announcer = Announcer::start(&Announce { name: Some(name.clone()) }, addr, true, Arc::new(Auth::new(None, true, Some("t".into()), None)), false, shared.clone())

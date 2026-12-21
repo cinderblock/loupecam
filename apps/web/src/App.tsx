@@ -109,7 +109,7 @@ function CameraApp({ access }: { access: AccessState }) {
   const flashError = useCallback((text: string) => flash(text, 'error'), [flash])
   const cam = useCamera(flashError)
   const dev = cam.state?.device ?? null
-  const hardwareRoi = dev ? (dev.hardwareRoi ?? true) : false
+  const hardwareRoi = dev?.hardwareRoi ?? false
   const activeTool: Tool = !canOperate || !dev ? 'pan' : tool === 'roi' && !hardwareRoi ? 'pan' : tool
 
   // "USB stick only" with no stick blocks saving, until a stick is inserted or the user
@@ -319,7 +319,6 @@ function CameraApp({ access }: { access: AccessState }) {
                 Scale bar
               </ToggleButton>
             </ToggleButtonGroup>
-
             <span className="spacer" />
 
             {!canOperate && <span className="hint view-only-note">View-only access</span>}
