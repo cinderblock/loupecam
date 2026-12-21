@@ -231,7 +231,7 @@ function CameraApp({ access }: { access: AccessState }) {
   }
 
   const activeOverlays = (['crosshair', 'grid', 'scaleBar'] as (keyof Overlays)[]).filter((k) => overlays[k])
-  const calibActiveCount = s ? [s.calibration.blackLevel, s.calibration.defects, s.calibration.gainStages, s.calibration.flatField, s.calibration.color, !!s.calibration.scalePreset].filter(Boolean).length : 0
+  const recordPresetLabel = s ? s.record.preset[0].toUpperCase() + s.record.preset.slice(1) : undefined
 
   return (
     <div className="app">
@@ -383,7 +383,7 @@ function CameraApp({ access }: { access: AccessState }) {
             <Gallery version={`${galleryVersion}:${lastRecording}`} canDelete={isAdmin} onCount={setCaptureCount} />
           </Section>
           {s && (
-            <Section title="Recording" summary={cam.record?.active ? 'Recording' : s.record.preset} defaultOpen={false}>
+            <Section title="Recording" summary={cam.record?.active ? 'Recording' : recordPresetLabel} defaultOpen={false}>
               <RecordPanel s={s} device={dev} status={cam.record} patch={cam.patch} canOperate={canOperate} />
             </Section>
           )}
@@ -402,7 +402,7 @@ function CameraApp({ access }: { access: AccessState }) {
             )}
           </Section>
           {s && (
-            <Section title="Calibration" summary={calibActiveCount > 0 ? `${calibActiveCount} active` : 'Off'} defaultOpen={false}>
+            <Section title="Calibration" summary={s.calibration.scalePreset ?? undefined} defaultOpen={false}>
               <AdminGate access={access}>
                 <CalibrationPanel
                   s={s}

@@ -53,24 +53,25 @@ export function Gallery({
             <div className="gallery-meta">
               <Timestamp value={c.modified} />
               <UnitValue value={bytesParts(c.bytes)} className="muted gallery-size" />
-              <span className="spacer" />
-              <a className="gallery-action" href={url} download={c.name} aria-label={`Download ${c.name}`}>
-                Download
-              </a>
-              {canDelete && (
-                <ConfirmButton
-                  className="icon"
-                  ariaLabel={`Delete ${c.name}`}
-                  question="Delete?"
-                  yes="Delete"
-                  onConfirm={async () => {
-                    await api.deleteCapture(c.name, c.location).catch(() => {})
-                    refresh()
-                  }}
-                >
-                  ✕
-                </ConfirmButton>
-              )}
+              <span className="gallery-actions">
+                <a className="gallery-action" href={url} download={c.name} aria-label={`Download ${c.name}`}>
+                  Download
+                </a>
+                {canDelete && (
+                  <ConfirmButton
+                    className="icon"
+                    ariaLabel={`Delete ${c.name}`}
+                    question="Delete?"
+                    yes="Delete"
+                    onConfirm={async () => {
+                      await api.deleteCapture(c.name, c.location).catch(() => {})
+                      refresh()
+                    }}
+                  >
+                    ✕
+                  </ConfirmButton>
+                )}
+              </span>
             </div>
           </li>
         )

@@ -129,10 +129,10 @@ Make LoupeCam's web UI (`apps/web`, shared by the browser client and Tauri deskt
 
 - [x] Capture before screenshots (desktop, phone, setup, login, `/target`, `/cast`, busy, no-camera/update/USB-blocked)
 - [x] Write ranked UX review plan (`plans/ux-review.md`)
-- [ ] Commit 1: Add `react-aria-components`, build accessible custom widgets, SI unit formatter, and one-tap UTC `<Timestamp>`
-- [ ] Commit 2: Upgrade live stage, topbar, toolbar, viewer overlays, zoom/shortcuts, and Viewer-role gating
-- [ ] Commit 3: Convert Controls, Capture settings, and Recording to custom accessible chips/segmented/sliders and fix encoder/no-camera states
-- [ ] Commit 4: Improve Gallery, Calibration wizard, Updates, Casting, `/target`, Access/Setup/Login, and disconnected states
-- [ ] Commit 5: Responsive phone/desktop layout, visual hierarchy, and focus/contrast polish
-- [ ] Sync with latest `origin/master` (preserving PR #3 capability-dependent controls)
-- [ ] Verify `bunx tsc -b`, `bun run lint`, `bun run build`, and capture after screenshots (desktop & phone)
+- [x] Commit 1: Add `react-aria-components`, build accessible custom widgets, SI unit formatter, and one-tap UTC `<Timestamp>`
+- [x] Commit 2: Upgrade live stage, topbar, toolbar, viewer overlays, zoom/shortcuts, and Viewer-role gating
+- [x] Commit 3: Convert Controls, Capture settings, and Recording to custom accessible chips/segmented/sliders and fix encoder/no-camera states
+- [x] Commit 4: Improve Gallery, Calibration wizard, Updates, Casting, `/target`, Access/Setup/Login, and disconnected states
+- [x] Commit 5: Responsive phone/desktop layout, visual hierarchy, and focus/contrast polish
+- [x] Sync with latest `origin/master` (preserving PR #3 capability-dependent controls)
+- [x] Verify `bunx tsc -b`, `bun run lint`, `bun run build`, and capture after screenshots (desktop & phone)

@@ -814,6 +814,12 @@ input.number:disabled {
   padding: 2px 5px;
   border-radius: 4px;
 }
+.gallery-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
 
 .info {
   display: grid;
