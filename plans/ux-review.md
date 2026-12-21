@@ -15,7 +15,7 @@ Make LoupeCam's web UI (`apps/web`, shared by the browser client and Tauri deskt
   - Style SI prefixes together with their unit (non-breaking, unified unit styling).
   - Use the Oxford comma consistently.
   - Local time visible, UTC one tap away.
-- Parallel work: PR #3 changes `apps/web/src/App.tsx`, `apps/web/src/components/Controls.tsx`, and `apps/web/src/types.ts` (hides unsupported bit depths via `device.maxBitDepth < 12`, disables ROI tools via `device.hardwareRoi`, and drops `(12-bit)` from the full-resolution toggle). Design all control and toolbar changes so capability-dependent controls work cleanly with PR #3, and sync with `origin/master` before finishing.
+- PRs #1, #2, and #3 are merged into `origin/master` and into this branch.
 
 ## Ranked findings
 
@@ -114,8 +114,14 @@ Make LoupeCam's web UI (`apps/web`, shared by the browser client and Tauri deskt
 
 - **Control library:** Add `react-aria-components` (`^1.23.0`, React 19 compatible) to `apps/web/package.json` for accessible custom controls (`Disclosure`, `Slider`, `Switch`, `ToggleButtonGroup`, `RadioGroup`, `TextField`, `NumberField`, `ProgressBar`, `FileTrigger`, `Button`).
 - **Spelling:** Standardize user-facing copy on US English (`Color`) to match existing `Controls.tsx` (`Color`, `Color correction matrix`), `types.ts`, and `README.md`.
-- **PR #3 forward-compatibility:** Keep `hardwareRoi?: boolean` handling (`device ? (device.hardwareRoi ?? true) : false` before merge, preserving PR #3's exact `?? false` semantics after syncing `origin/master`), hide `12-bit` when `device && device.maxBitDepth < 12`, and label the capture toggle `Full resolution` (without `(12-bit)`).
+- **PR #3 behaviour (merged from `origin/master` `eb40e0c` in `172334e`):** `DeviceSummary.hardwareRoi` is always sent, so it is a required field with no fallback for its absence (`device?.hardwareRoi ?? false` only covers having no device). Without hardware ROI, the ROI tool is disabled, `R` does nothing, and an active ROI tool falls back to pan. Bit depths above `maxBitDepth` are hidden, and the capture toggle reads `Full resolution`.
 - **Timestamp interaction:** `<Timestamp>` shows local date/time by default and toggles to UTC (`YYYY-MM-DD HH:MM:SS UTC`) on a single tap/click, keeping layouts compact without overlapping popovers in narrow sidebars.
+
+## Findings from the merge check
+
+- The simulated camera is an MU1803-HS (12-bit, ROI). The 8-bit, no-ROI case was checked by rewriting the `/api/ws` state messages in headless Chromium (Playwright `route_web_socket`).
+- Single-select `ToggleButtonGroup` buttons are `role="radio"` with `aria-checked`, not `aria-pressed`. Test scripts must read `aria-checked`.
+- The pan fallback is derived, as on master: the ROI choice is remembered, so ROI becomes active again if an ROI-capable camera reconnects before another tool is picked.
 
 ## Open questions & suggested future features (not built here)
 
@@ -136,3 +142,4 @@ Make LoupeCam's web UI (`apps/web`, shared by the browser client and Tauri deskt
 - [x] Commit 5: Responsive phone/desktop layout, visual hierarchy, and focus/contrast polish
 - [x] Sync with latest `origin/master` (preserving PR #3 capability-dependent controls)
 - [x] Verify `bunx tsc -b`, `bun run lint`, `bun run build`, and capture after screenshots (desktop & phone)
+- [x] Merge PR #3 from `origin/master` (`172334e`), rerun typecheck, lint, and build, and check live view and controls headlessly for both the 12-bit ROI and 8-bit no-ROI cameras
