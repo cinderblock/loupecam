@@ -59,10 +59,7 @@ export function Controls({ s, device, stats, patch, onWhiteBalanceOnce, onClearR
         />
         <Segmented
           value={s.bitDepth}
-          options={[
-            [8, '8-bit'],
-            [12, '12-bit'],
-          ]}
+          options={device && device.maxBitDepth < 12 ? [[8, '8-bit']] : [[8, '8-bit'], [12, '12-bit']]}
           onChange={(v) => patch({ bitDepth: v })}
         />
         <Select
@@ -240,7 +237,7 @@ export function CaptureSettingsPanel({ s, storage, patch, admin }: { s: Settings
       ) : (
         <Toggle label="16 bits per channel" checked={c.sixteenBit} onChange={(v) => patch({ capture: { sixteenBit: v } })} />
       )}
-      <Toggle label="Full resolution (12-bit)" checked={c.fullResolution} onChange={(v) => patch({ capture: { fullResolution: v } })} />
+      <Toggle label="Full resolution" checked={c.fullResolution} onChange={(v) => patch({ capture: { fullResolution: v } })} />
       <Toggle label="Also save raw sensor data (TIFF)" checked={c.saveRaw} onChange={(v) => patch({ capture: { saveRaw: v } })} />
       <Select
         label="Demosaic"

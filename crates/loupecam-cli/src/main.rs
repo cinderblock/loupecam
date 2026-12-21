@@ -22,7 +22,7 @@ enum Cmd {
     Stream {
         #[command(flatten)]
         opts: StreamOpts,
-        /// Seconds to stream.
+        /// Minimum acquisition window in seconds; an in-progress frame may finish later.
         #[arg(long, default_value_t = 5.0)]
         seconds: f64,
     },
@@ -354,8 +354,11 @@ fn main() -> Result<()> {
             let t0 = Instant::now();
             let mut n = 0u32;
             let mut first = None;
+            // Startup can discard partial frames; slow USB2 modes and long
+            // exposures need more than a fixed two-second wait.
+            let frame_wait = geom.frame_timeout();
             while t0.elapsed().as_secs_f64() < seconds {
-                match rx.recv_timeout(Duration::from_secs(2)) {
+                match rx.recv_timeout(frame_wait) {
                     Ok(f) => {
                         n += 1;
                         first.get_or_insert_with(|| t0.elapsed());
@@ -370,18 +373,10 @@ fn main() -> Result<()> {
                     Err(e) => bail!("{e} after {n} frames"),
                 }
             }
+            let elapsed = t0.elapsed();
             let st = cam.stats().unwrap();
             cam.stop()?;
-            println!(
-                "{n} frames in {seconds:.1} s (first after {:.0} ms); rate {:.1} fps; dropped {}, discarded {}, gaps {}, errors {}, {:.1} MB/s",
-                first.unwrap_or_default().as_secs_f64() * 1e3,
-                st.fps,
-                st.dropped,
-                st.discarded,
-                st.sequence_gaps,
-                st.transfer_errors,
-                st.bytes as f64 / seconds / 1e6
-            );
+            println!("{}", stream_summary(n, elapsed, first, &st));
         }
         Cmd::Serve(args) => serve(args)?,
         Cmd::Access { config_dir, cmd } => access(config_dir, cmd)?,
@@ -405,11 +400,12 @@ fn main() -> Result<()> {
         Cmd::Snap { opts, out, count, skip, develop } => {
             let mut cam = Camera::open_first()?;
             let rx = start(&mut cam, &opts)?;
+            let frame_wait = cam.geometry().unwrap().frame_timeout();
             for _ in 0..skip {
-                rx.recv_timeout(Duration::from_secs(5))?;
+                rx.recv_timeout(frame_wait)?;
             }
             for n in 0..count {
-                let f = rx.recv_timeout(Duration::from_secs(5))?;
+                let f = rx.recv_timeout(frame_wait)?;
                 let path = if count > 1 {
                     PathBuf::from(out.to_string_lossy().replace("{n}", &n.to_string()))
                 } else {
@@ -422,6 +418,20 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn stream_summary(frames: u32, elapsed: Duration, first: Option<Duration>, stats: &loupecam::StreamStats) -> String {
+    let seconds = elapsed.as_secs_f64();
+    let megabytes_per_second = if elapsed.is_zero() { 0.0 } else { stats.bytes as f64 / seconds / 1e6 };
+    format!(
+        "{frames} frames in {seconds:.1} s (first after {:.0} ms); rate {:.1} fps; dropped {}, discarded {}, gaps {}, errors {}, {megabytes_per_second:.1} MB/s",
+        first.unwrap_or_default().as_secs_f64() * 1e3,
+        stats.fps,
+        stats.dropped,
+        stats.discarded,
+        stats.sequence_gaps,
+        stats.transfer_errors,
+    )
 }
 
 fn mean(f: &RawFrame) -> f64 {
@@ -760,4 +770,25 @@ fn write_pgm(path: &std::path::Path, f: &RawFrame) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_report_uses_elapsed_time_when_a_slow_frame_exceeds_the_window() {
+        // A one-second acquisition window can finish at 2.2 seconds while
+        // waiting for the first USB2 frame. The report must describe that wait.
+        let stats = loupecam::StreamStats { bytes: 22_000_000, ..Default::default() };
+        let report = stream_summary(1, Duration::from_millis(2200), Some(Duration::from_millis(2200)), &stats);
+        assert!(report.starts_with("1 frames in 2.2 s (first after 2200 ms)"));
+        assert!(report.ends_with("10.0 MB/s"));
+    }
+
+    #[test]
+    fn empty_stream_report_has_finite_throughput() {
+        let report = stream_summary(0, Duration::ZERO, None, &loupecam::StreamStats::default());
+        assert!(report.ends_with("0.0 MB/s"));
+    }
 }
