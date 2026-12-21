@@ -235,7 +235,8 @@ impl Recorder {
         let mut last_sync = Instant::now();
         let mut error = None;
         loop {
-            // Wait for the next frame to record.
+            // Wait for the next frame to record. `biased` so a stop wins over a frame that
+            // is already due; when frames are slow to process, one always is.
             let woke = match rs.mode {
                 RecordMode::Video => {
                     let wait = async {
@@ -248,10 +249,10 @@ impl Recorder {
                         }
                         Some(())
                     };
-                    tokio::select! { _ = &mut stop => None, r = wait => r }
+                    tokio::select! { biased; _ = &mut stop => None, r = wait => r }
                 }
                 RecordMode::Timelapse => {
-                    tokio::select! { _ = &mut stop => None, () = tokio::time::sleep_until(next_tick) => Some(()) }
+                    tokio::select! { biased; _ = &mut stop => None, () = tokio::time::sleep_until(next_tick) => Some(()) }
                 }
             };
             if woke.is_none() {
@@ -533,7 +534,9 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(1100)).await;
         let done = rec.stop().await.unwrap();
         let least = if cfg!(debug_assertions) { 1 } else { 3 };
-        assert!((least..=6).contains(&done.frames) && done.stills as u64 == done.frames, "{done:?}");
+        // At most one frame per interval, however long a loaded machine took to stop.
+        let most = (done.seconds / 0.25) as u64 + 1;
+        assert!((least..=most).contains(&done.frames) && done.stills as u64 == done.frames, "{done:?}");
         let stills = std::fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "jpg")).count();
         assert_eq!(stills as u32, done.stills);
         assert!(rec.status.borrow().error.is_none());
