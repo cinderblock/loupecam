@@ -1,7 +1,8 @@
 import { useState } from 'react'
+import { Button } from 'react-aria-components'
 import { api } from '../api'
 import type { Patch, Settings, UpdateStatus } from '../types'
-import { Select, Toggle } from './widgets'
+import { ChipGroup, Timestamp, Toggle } from './widgets'
 
 /** Banner shown when a newer release exists. */
 export function UpdateBanner({ u, admin, onError }: { u: UpdateStatus; admin: boolean; onError: (m: string) => void }) {
@@ -9,7 +10,7 @@ export function UpdateBanner({ u, admin, onError }: { u: UpdateStatus; admin: bo
   const rel = u.available
   if (!rel || dismissed === rel.version) return null
   return (
-    <div className="update-banner">
+    <div className="update-banner" role="region" aria-label="Software update">
       <span>
         LoupeCam <strong>{rel.version}</strong> is available (you have {u.currentVersion}).{' '}
         <a href={rel.url} target="_blank" rel="noreferrer">
@@ -18,17 +19,19 @@ export function UpdateBanner({ u, admin, onError }: { u: UpdateStatus; admin: bo
       </span>
       <span className="spacer" />
       {!admin ? (
-        <span className="muted">An admin can install it</span>
+        <span className="muted">Sign in as admin under Access &amp; security to install.</span>
       ) : u.enabled && rel.installable ? (
-        <button className="primary" disabled={u.installing} onClick={() => api.installUpdate().catch((e) => onError(e.message))}>
+        <Button className="ra-btn primary" isDisabled={u.installing} onPress={() => api.installUpdate().catch((e) => onError(e.message))}>
           {u.installing ? 'Installing…' : 'Update and restart'}
-        </button>
+        </Button>
       ) : !u.enabled ? (
-        <span className="muted">Use File → Check for Updates</span>
+        <span className="muted">Use File → Check for Updates in the desktop app</span>
       ) : (
         <span className="muted">No build for this platform; download manually</span>
       )}
-      <button onClick={() => setDismissed(rel.version)}>Later</button>
+      <Button className="ra-btn" onPress={() => setDismissed(rel.version)}>
+        Later
+      </Button>
     </div>
   )
 }
@@ -39,43 +42,54 @@ export function UpdatesPanel({ u, s, patch, admin }: { u: UpdateStatus | null; s
   return (
     <>
       <div className="row">
-        <span>Version {u.currentVersion}</span>
+        <span className="mono">Version {u.currentVersion}</span>
         {u.enabled && (
-          <button
-            disabled={checking || u.checking}
-            onClick={async () => {
+          <Button
+            className="ra-btn"
+            isDisabled={checking || u.checking}
+            onPress={async () => {
               setChecking(true)
               await api.checkUpdate().catch(() => {})
               setChecking(false)
             }}
           >
             {checking || u.checking ? 'Checking…' : 'Check now'}
-          </button>
+          </Button>
         )}
       </div>
       {u.enabled ? (
         <>
-          {!admin && <p className="hint">Update settings need the admin password (Access &amp; security).</p>}
-          <Toggle disabled={!admin} label="Install updates automatically" checked={s.updates.autoInstall} onChange={(v) => patch({ updates: { autoInstall: v } })} hint="When off, you are notified and choose when to update." />
-          <Select
+          {!admin && <p className="hint">Sign in as admin under Access &amp; security to change update settings.</p>}
+          <Toggle
+            disabled={!admin}
+            label="Install updates automatically"
+            checked={s.updates.autoInstall}
+            onChange={(v) => patch({ updates: { autoInstall: v } })}
+            hint="When off, you are notified and choose when to update."
+          />
+          <ChipGroup
             disabled={!admin}
             label="Check every"
             value={s.updates.checkIntervalHours}
             options={[
-              [1, 'hour'],
-              [6, '6 hours'],
-              [24, 'day'],
-              [168, 'week'],
+              [1, '1\u00A0hour'],
+              [6, '6\u00A0hours'],
+              [24, 'Day'],
+              [168, 'Week'],
             ]}
             onChange={(v) => patch({ updates: { checkIntervalHours: v } })}
           />
-          <p className="hint">
-            {u.available ? `Version ${u.available.version} is available.` : u.lastCheck ? `Up to date (checked ${new Date(u.lastCheck).toLocaleString()}).` : 'Not checked yet.'}
-            {u.lastError && ` Last check failed: ${u.lastError}`}
-          </p>
+          <div className="calib-meta">
+            <span className="hint">
+              {u.available ? `Version ${u.available.version} is available.` : u.lastCheck ? 'Up to date.' : 'Not checked yet.'}
+            </span>
+            {u.lastCheck && <Timestamp value={u.lastCheck} prefix="Checked" />}
+            {u.available?.publishedAt && <Timestamp value={u.available.publishedAt} prefix="Released" />}
+          </div>
+          {u.lastError && <p className="hint warn">Last check failed: {u.lastError}</p>}
         </>
       ) : (
-        <p className="hint">The desktop app updates itself: File → Check for Updates, or turn on automatic updates there.</p>
+        <p className="hint">Self-updates are disabled on this server. If you are using the desktop app, use File → Check for Updates.</p>
       )}
     </>
   )

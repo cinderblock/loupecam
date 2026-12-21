@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
+import { Button, Radio, RadioGroup } from 'react-aria-components'
 import { api } from '../api'
 import type { CalibrationProfile, CalibrationStatus, DeviceSummary, Light, Patch, ScaleSource, Settings, StepRequest } from '../types'
-import { Segmented, Toggle } from './widgets'
+import { ChipGroup, ConfirmButton, ProgressBar, Segmented, TextInput, Timestamp, Toggle, UnitValue } from './widgets'
 
 interface Props {
   s: Settings
@@ -13,13 +14,11 @@ interface Props {
   flash: (m: string) => void
 }
 
-const when = (iso: string) => new Date(iso).toLocaleString()
-
-const LINE_PRESETS: [string, number][] = [
-  ['1 mm (ruler)', 1000],
-  ['0.5 mm', 500],
-  ['0.1 mm', 100],
-  ['10 µm (micrometer)', 10],
+const LINE_PRESETS: [number, string][] = [
+  [1000, '1\u00A0mm (ruler)'],
+  [500, '0.5\u00A0mm'],
+  [100, '0.1\u00A0mm'],
+  [10, '10\u00A0µm'],
 ]
 
 /** Optional calibration: every step is independent and the app works without any. */
@@ -31,9 +30,9 @@ export function CalibrationPanel({ s, device, status, patch, startChartBox, flas
   const [presetName, setPresetName] = useState('')
   const [scaleKind, setScaleKind] = useState<'lines' | 'screen'>('lines')
   const [spacing, setSpacing] = useState(1000)
-  const [diagonal, setDiagonal] = useState(24)
+  const [diagonalText, setDiagonalText] = useState('24')
   const [screenRes, setScreenRes] = useState('1920x1080')
-  const [period, setPeriod] = useState(16)
+  const [periodText, setPeriodText] = useState('16')
 
   const lastAt = status?.last?.at
   useEffect(() => {
@@ -58,11 +57,14 @@ export function CalibrationPanel({ s, device, status, patch, startChartBox, flas
     const r = device?.resolutions[Number(i)]
     return r ? `${r[0]}×${r[1]}` : `size ${i}`
   }
+  const diagonal = Number(diagonalText)
+  const period = Math.max(4, Math.round(Number(periodText) || 0))
   const [rw, rh] = screenRes.split(/[x×]/).map(Number)
-  const pitchUm = rw > 0 && rh > 0 ? (diagonal * 25400) / Math.hypot(rw, rh) : 0
+  const pitchUm = diagonal > 0 && rw > 0 && rh > 0 ? (diagonal * 25400) / Math.hypot(rw, rh) : 0
 
-  const lightChoice = (v: Light, set: (l: Light) => void) => (
+  const lightChoice = (ariaLabel: string, v: Light, set: (l: Light) => void) => (
     <Segmented
+      ariaLabel={ariaLabel}
       value={v}
       options={[
         ['physical', 'Scope light'],
@@ -78,39 +80,57 @@ export function CalibrationPanel({ s, device, status, patch, startChartBox, flas
 
       {running ? (
         <div className="calib-running">
+          <ProgressBar label={running} detail={status?.message} value={status?.progress ?? 0} />
           <div className="row">
-            <span>
-              {running}: {status?.message}
-            </span>
-            <button onClick={() => api.cancelCalibration()}>Cancel</button>
+            <Button className="ra-btn" onPress={() => api.cancelCalibration()}>
+              Cancel
+            </Button>
           </div>
-          <progress value={status?.progress ?? 0} max={1} />
         </div>
       ) : (
-        status?.last && <p className={status.last.ok ? 'calib-ok' : 'calib-err'}>{status.last.ok ? '✓' : '✕'} {status.last.summary}</p>
+        status?.last && (
+          <p className={status.last.ok ? 'calib-ok' : 'calib-err'} role="status">
+            {status.last.ok ? '✓' : '✕'} {status.last.summary}
+          </p>
+        )
       )}
 
-      <p className="hint">
-        Screen target: {targetConnected ? 'connected.' : 'not open.'}{' '}
-        <a href="/target" target="_blank" rel="noreferrer">
-          Open the target page
-        </a>{' '}
-        on a screen placed under the scope (any device can open <code>{location.origin}/target</code>).
-      </p>
+      <div className="calib-target-note">
+        <span className={targetConnected ? 'status-pill ok' : 'status-pill'}>
+          <span className="status-dot" aria-hidden="true" />
+          <span>{targetConnected ? 'Screen target connected' : 'Screen target not open'}</span>
+        </span>
+        <p className="hint">
+          <a href="/target" target="_blank" rel="noreferrer">
+            Open the target page
+          </a>{' '}
+          on a screen placed under the scope (any device can open <code>{location.origin}/target</code>).
+        </p>
+      </div>
 
       <h4>1. Black level &amp; defective pixels</h4>
-      <p className="hint">Cover the lens, or turn the light off. Takes about 20 s.</p>
+      <p className="hint">Cover the lens, or turn the light off. Takes about 20&nbsp;s.</p>
       <div className="row wrap">
-        <button disabled={!!running} onClick={() => run({ step: 'dark' })}>
+        <Button className="ra-btn" isDisabled={!!running || !device} onPress={() => run({ step: 'dark' })}>
           Measure
-        </button>
-        {profile?.dark && <button onClick={() => forget('dark')}>Forget</button>}
+        </Button>
+        {profile?.dark && (
+          <ConfirmButton question="Forget dark calibration?" yes="Forget" onConfirm={() => forget('dark')}>
+            Forget
+          </ConfirmButton>
+        )}
       </div>
       {profile?.dark && (
         <>
-          <p className="hint">
-            Black {profile.dark.blackLevel.map((b) => b.toFixed(0)).join(' / ')}; defects {Object.entries(profile.dark.defects).map(([k, v]) => `${sizeName(k)}: ${v.length}`).join(', ')} ({when(profile.dark.measuredAt)})
-          </p>
+          <div className="calib-meta">
+            <span className="hint">
+              Black {profile.dark.blackLevel.map((b) => b.toFixed(0)).join(' / ')}; defects{' '}
+              {Object.entries(profile.dark.defects)
+                .map(([k, v]) => `${sizeName(k)}: ${v.length}`)
+                .join(', ')}
+            </span>
+            <Timestamp value={profile.dark.measuredAt} />
+          </div>
           <div className="row wrap">
             <Toggle label="Subtract black level" checked={c.blackLevel} onChange={(v) => patch({ calibration: { blackLevel: v } })} />
             <Toggle label="Fix defective pixels" checked={c.defects} onChange={(v) => patch({ calibration: { defects: v } })} />
@@ -119,39 +139,51 @@ export function CalibrationPanel({ s, device, status, patch, startChartBox, flas
       )}
 
       <h4>2. Gain</h4>
-      <p className="hint">Point at something plain and evenly lit (paper, a blank slide), or use the screen target. Measures the sensor's real analog gain steps.</p>
-      {lightChoice(gainLight, setGainLight)}
+      <p className="hint">Point at something plain and evenly lit (paper or a blank slide), or use the screen target. Measures the sensor's real analog gain steps.</p>
+      {lightChoice('Gain calibration light source', gainLight, setGainLight)}
       <div className="row wrap">
-        <button disabled={!!running} onClick={() => run({ step: 'gain', light: gainLight })}>
+        <Button className="ra-btn" isDisabled={!!running || !device} onPress={() => run({ step: 'gain', light: gainLight })}>
           Measure
-        </button>
-        {profile?.gain && <button onClick={() => forget('gain')}>Forget</button>}
+        </Button>
+        {profile?.gain && (
+          <ConfirmButton question="Forget gain calibration?" yes="Forget" onConfirm={() => forget('gain')}>
+            Forget
+          </ConfirmButton>
+        )}
       </div>
       {profile?.gain && (
         <>
-          <p className="hint">
-            Stages {profile.gain.stages.map(([, m]) => `${m.toFixed(2)}×`).join(', ')}; linear within {(profile.gain.linearityError * 100).toFixed(1)} % ({when(profile.gain.measuredAt)})
-          </p>
+          <div className="calib-meta">
+            <span className="hint">
+              Stages {profile.gain.stages.map(([, m]) => `${m.toFixed(2)}×`).join(', ')}; linear within {(profile.gain.linearityError * 100).toFixed(1)}%
+            </span>
+            <Timestamp value={profile.gain.measuredAt} />
+          </div>
           <Toggle label="Use measured gain" checked={c.gainStages} onChange={(v) => patch({ calibration: { gainStages: v } })} />
         </>
       )}
 
       <h4>3. Flat field</h4>
       <p className="hint">
-        Removes vignetting, dust shadows and colour shading. Defocus fully on a plain white surface lit the way you work. Measured for the current resolution ({sizeName(s.sizeIndex)}); re-measure if you move the light.
+        Removes vignetting, dust shadows, and color shading. Defocus fully on a plain white surface lit the way you work. Measured for the current resolution ({sizeName(s.sizeIndex)}); re-measure if you move the light.
       </p>
-      {lightChoice(flatLight, setFlatLight)}
+      {lightChoice('Flat-field light source', flatLight, setFlatLight)}
       <div className="row wrap">
-        <button disabled={!!running} onClick={() => run({ step: 'flatField', light: flatLight })}>
+        <Button className="ra-btn" isDisabled={!!running || !device} onPress={() => run({ step: 'flatField', light: flatLight })}>
           Measure for {sizeName(s.sizeIndex)}
-        </button>
+        </Button>
       </div>
       {profile && Object.keys(profile.flatField).length > 0 && (
         <>
           <ul className="calib-list">
             {Object.entries(profile.flatField).map(([k, f]) => (
-              <li key={k}>
-                {sizeName(k)} ({when(f.measuredAt)}) <button onClick={() => forget(`flatField-${k}`)}>Forget</button>
+              <li key={k} className="row">
+                <span>
+                  {sizeName(k)} <Timestamp value={f.measuredAt} />
+                </span>
+                <ConfirmButton question={`Forget ${sizeName(k)}?`} yes="Forget" onConfirm={() => forget(`flatField-${k}`)}>
+                  Forget
+                </ConfirmButton>
               </li>
             ))}
           </ul>
@@ -161,11 +193,9 @@ export function CalibrationPanel({ s, device, status, patch, startChartBox, flas
 
       <h4>4. Scale</h4>
       <p className="hint">Calibrates the scale bar for one zoom setting. Repeat for each setting you use, and give each a name.</p>
-      <label className="select">
-        <span className="slider-label">Name</span>
-        <input value={presetName} placeholder="e.g. 2× zoom" onChange={(e) => setPresetName(e.target.value)} />
-      </label>
+      <TextInput label="Preset name" value={presetName} placeholder="e.g. 2× zoom" onChange={setPresetName} />
       <Segmented
+        ariaLabel="Scale reference"
         value={scaleKind}
         options={[
           ['lines', 'Ruler / micrometer'],
@@ -176,80 +206,79 @@ export function CalibrationPanel({ s, device, status, patch, startChartBox, flas
       {scaleKind === 'lines' ? (
         <>
           <p className="hint">Focus on evenly spaced lines filling the view (several lines visible).</p>
-          <label className="select">
-            <span className="slider-label">Line spacing</span>
-            <select value={spacing} onChange={(e) => setSpacing(Number(e.target.value))}>
-              {LINE_PRESETS.map(([n, v]) => (
-                <option key={v} value={v}>
-                  {n}
-                </option>
-              ))}
-            </select>
-          </label>
+          <ChipGroup label="Line spacing" value={spacing} options={LINE_PRESETS} onChange={setSpacing} />
         </>
       ) : (
         <>
           <p className="hint">Focus on the screen target. Enter the screen's size so the grid pitch is known.</p>
-          <label className="select">
-            <span className="slider-label">Diagonal (in)</span>
-            <input type="number" step="0.1" value={diagonal} onChange={(e) => setDiagonal(Number(e.target.value))} />
-          </label>
-          <label className="select">
-            <span className="slider-label">Resolution</span>
-            <input value={screenRes} onChange={(e) => setScreenRes(e.target.value)} />
-          </label>
-          <label className="select">
-            <span className="slider-label">Grid every (px)</span>
-            <input type="number" min={4} value={period} onChange={(e) => setPeriod(Number(e.target.value))} />
-          </label>
-          <p className="hint">Pixel pitch {pitchUm ? `${pitchUm.toFixed(1)} µm` : '?'}; lines every {pitchUm ? `${(pitchUm * period / 1000).toFixed(2)} mm` : '?'}.</p>
+          <div className="calib-grid-fields">
+            <TextInput label="Diagonal (in)" type="number" value={diagonalText} onChange={setDiagonalText} />
+            <TextInput label="Resolution" value={screenRes} placeholder="1920x1080" onChange={setScreenRes} />
+            <TextInput label="Grid every (px)" type="number" value={periodText} onChange={setPeriodText} />
+          </div>
+          <p className="hint">
+            Pixel pitch {pitchUm ? <UnitValue value={{ num: pitchUm.toFixed(1), unit: 'µm' }} /> : '?'}; lines every{' '}
+            {pitchUm ? <UnitValue value={{ num: ((pitchUm * period) / 1000).toFixed(2), unit: 'mm' }} /> : '?'}.
+          </p>
         </>
       )}
       <div className="row wrap">
-        <button
-          disabled={!!running || !presetName.trim() || (scaleKind === 'screen' && !pitchUm)}
-          onClick={() => {
-            const source: ScaleSource = scaleKind === 'lines' ? { source: 'lines', spacingUm: spacing } : { source: 'screen', pixelPitchUm: pitchUm, periodPx: period }
+        <Button
+          className="ra-btn"
+          isDisabled={!!running || !device || !presetName.trim() || (scaleKind === 'screen' && !pitchUm)}
+          onPress={() => {
+            const source: ScaleSource =
+              scaleKind === 'lines' ? { source: 'lines', spacingUm: spacing } : { source: 'screen', pixelPitchUm: pitchUm, periodPx: period }
             run({ step: 'scale', name: presetName.trim(), ...source })
           }}
         >
           Measure
-        </button>
+        </Button>
       </div>
-      <div className="calib-list">
-        <label className="toggle">
-          <input type="radio" checked={c.scalePreset === null} onChange={() => patch({ calibration: { scalePreset: null } })} />
-          <span>None (use objective × adapter below)</span>
-        </label>
+      <RadioGroup
+        className="calib-list"
+        aria-label="Active scale preset"
+        value={c.scalePreset ?? '__none__'}
+        onChange={(v) => patch({ calibration: { scalePreset: v === '__none__' ? null : v } })}
+      >
+        <Radio value="__none__" className="ra-radio">
+          <span className="ra-radio-dot" aria-hidden="true" />
+          <span>None (use objective × adapter in Scale above)</span>
+        </Radio>
         {profile?.scale.map((p) => (
           <div key={p.name} className="row">
-            <label className="toggle">
-              <input type="radio" checked={c.scalePreset === p.name} onChange={() => patch({ calibration: { scalePreset: p.name } })} />
+            <Radio value={p.name} className="ra-radio">
+              <span className="ra-radio-dot" aria-hidden="true" />
               <span>
-                {p.name}: {p.umPerSensorPixel.toFixed(3)} µm/px
+                {p.name}: <UnitValue value={{ num: p.umPerSensorPixel.toFixed(3), unit: 'µm/px' }} />
               </span>
-            </label>
-            <button className="icon" title="Forget" onClick={() => forget(`scale-${p.name}`)}>
+            </Radio>
+            <ConfirmButton className="icon" ariaLabel={`Forget scale preset ${p.name}`} question="Forget?" yes="Forget" onConfirm={() => forget(`scale-${p.name}`)}>
               ✕
-            </button>
+            </ConfirmButton>
           </div>
         ))}
-      </div>
+      </RadioGroup>
 
-      <h4>5. Colour</h4>
-      <p className="hint">Place a 24-patch colour chart in view, in focus and lit as you work. Then draw a box tightly around the patches.</p>
+      <h4>5. Color</h4>
+      <p className="hint">Place a 24-patch color chart in view, in focus, and lit as you work. Then draw a box tightly around the patches.</p>
       <div className="row wrap">
-        <button disabled={!!running} onClick={startChartBox}>
+        <Button className="ra-btn" isDisabled={!!running || !device} onPress={startChartBox}>
           Draw box around chart
-        </button>
-        {profile?.color && <button onClick={() => forget('color')}>Forget</button>}
+        </Button>
+        {profile?.color && (
+          <ConfirmButton question="Forget color calibration?" yes="Forget" onConfirm={() => forget('color')}>
+            Forget
+          </ConfirmButton>
+        )}
       </div>
       {profile?.color && (
         <>
-          <p className="hint">
-            Fitted, mean error {profile.color.error.toFixed(1)} ({when(profile.color.measuredAt)})
-          </p>
-          <Toggle label="Use measured colour" checked={c.color} onChange={(v) => patch({ calibration: { color: v } })} />
+          <div className="calib-meta">
+            <span className="hint">Fitted, mean error {profile.color.error.toFixed(1)}</span>
+            <Timestamp value={profile.color.measuredAt} />
+          </div>
+          <Toggle label="Use measured color" checked={c.color} onChange={(v) => patch({ calibration: { color: v } })} />
         </>
       )}
     </div>

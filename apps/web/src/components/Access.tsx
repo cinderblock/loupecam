@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { Button, Radio, RadioGroup } from 'react-aria-components'
 import { type AccessState, ROLE_LABEL, roleLabel } from '../access'
 import { api, setToken } from '../api'
-import { ConfirmButton } from './widgets'
+import { ConfirmButton, Segmented, TextInput, Timestamp } from './widgets'
 import type { AccessInfo, AccessLevel, ConfigLock, KeyInfo, Levels, Role } from '../types'
 
 interface Preset {
@@ -20,7 +21,7 @@ const PRESETS: Preset[] = [
     title: 'Open',
     access: 'open',
     config: 'open',
-    text: 'Anyone who can reach this server can watch, use and configure the camera.',
+    text: 'Anyone who can reach this server can watch, use, and configure the camera.',
     warning: 'Not recommended: only for a private network you fully trust.',
   },
   {
@@ -28,7 +29,7 @@ const PRESETS: Preset[] = [
     title: 'Configuration protected',
     access: 'open',
     config: 'password',
-    text: 'Anyone can watch and use the camera. Changing the configuration (access, updates, calibration) and deleting captures needs the admin password.',
+    text: 'Anyone can watch and use the camera. Changing the configuration (access, updates, and calibration) and deleting captures needs the admin password.',
   },
   {
     id: 'locked',
@@ -64,18 +65,26 @@ function withCode(text: string): ReactNode {
 
 function LevelCards({ value, onChange }: { value: string; onChange: (p: Preset) => void }) {
   return (
-    <div className="levels">
+    <RadioGroup
+      className="levels"
+      aria-label="Security level"
+      value={value}
+      onChange={(id) => {
+        const found = PRESETS.find((p) => p.id === id)
+        if (found) onChange(found)
+      }}
+    >
       {PRESETS.map((p) => (
-        <label key={p.id} className={value === p.id ? 'level selected' : 'level'}>
-          <input type="radio" name="level" checked={value === p.id} onChange={() => onChange(p)} />
-          <span>
+        <Radio key={p.id} value={p.id} className="level">
+          <span className="ra-radio-dot" aria-hidden="true" />
+          <span className="level-copy">
             <strong>{p.title}</strong>
             <span className="hint">{withCode(p.text)}</span>
             {p.warning && <span className="warn">{p.warning}</span>}
           </span>
-        </label>
+        </Radio>
       ))}
-    </div>
+    </RadioGroup>
   )
 }
 
@@ -83,9 +92,25 @@ function LevelCards({ value, onChange }: { value: string; onChange: (p: Preset) 
 function PasswordPair({ label, value, onChange, optional }: { label: string; value: [string, string]; onChange: (v: [string, string]) => void; optional?: boolean }) {
   return (
     <div className="password-pair">
-      <span>{label}</span>
-      <input type="password" autoComplete="new-password" placeholder={optional ? 'Unchanged' : 'Password'} value={value[0]} onChange={(e) => onChange([e.target.value, value[1]])} />
-      <input type="password" autoComplete="new-password" placeholder="Again" value={value[1]} onChange={(e) => onChange([value[0], e.target.value])} />
+      <span className="field-label">{label}</span>
+      <div className="password-pair-inputs">
+        <TextInput
+          type="password"
+          ariaLabel={label}
+          autoComplete="new-password"
+          placeholder={optional ? 'Keep current' : 'Password'}
+          value={value[0]}
+          onChange={(v) => onChange([v, value[1]])}
+        />
+        <TextInput
+          type="password"
+          ariaLabel={`Confirm ${label.toLowerCase()}`}
+          autoComplete="new-password"
+          placeholder="Confirm"
+          value={value[1]}
+          onChange={(v) => onChange([value[0], v])}
+        />
+      </div>
     </div>
   )
 }
@@ -139,43 +164,66 @@ export function SetupWizard({ info, onDone }: { info: AccessInfo; onDone: (i: Ac
   }
 
   return (
-    <form className="setup" onSubmit={submit}>
-      <h2>Set up LoupeCam</h2>
-      <p>
-        This server is on the network and hasn't been set up yet. Choose who may use it. You can change this later under <em>Access &amp; security</em>.
-      </p>
-      {info.setupCodeRequired && (
-        <label className="field">
-          <span>Setup code</span>
-          <input autoFocus value={code} onChange={(e) => setCode(e.target.value)} placeholder="XXXX-XXXX" autoComplete="off" />
-          <span className="hint">Shown in the server's log when it started (e.g. `journalctl -u loupecam`).</span>
-        </label>
-      )}
-      <LevelCards value={preset.id} onChange={setPreset} />
-      {preset.access === 'password' && <PasswordPair label="Access password" value={access} onChange={setAccess} />}
-      {preset.config === 'password' && <PasswordPair label="Admin password" value={admin} onChange={setAdmin} />}
-      {(preset.access === 'password' || preset.config === 'password') && <PlainHttpWarning />}
-      {preset.config === 'locked' && (
-        <p className="hint">
-          To change the levels later, run <code>loupecam access set</code> on the server. A lost password is reset with <code>loupecam access reset</code>.
+    <div className="auth-page">
+      <form className="setup setup-card" onSubmit={submit}>
+        <h1>Set up LoupeCam</h1>
+        <p className="muted">
+          This server is on the network and hasn't been set up yet. Choose who may use it. You can change this later under <em>Access &amp; security</em>.
         </p>
-      )}
-      {error && <p className="warn">{error}</p>}
-      <button className="primary" type="submit" disabled={busy}>
-        {busy ? 'Saving…' : 'Finish setup'}
-      </button>
-    </form>
+        {info.setupCodeRequired && (
+          <TextInput
+            label="Setup code"
+            autoFocus
+            value={code}
+            onChange={setCode}
+            placeholder="XXXX-XXXX"
+            autoComplete="off"
+            hint={withCode("Shown in the server's log when it started (e.g. `journalctl -u loupecam`).")}
+          />
+        )}
+        <LevelCards value={preset.id} onChange={setPreset} />
+        {preset.access === 'password' && <PasswordPair label="Access password" value={access} onChange={setAccess} />}
+        {preset.config === 'password' && <PasswordPair label="Admin password" value={admin} onChange={setAdmin} />}
+        {(preset.access === 'password' || preset.config === 'password') && <PlainHttpWarning />}
+        {preset.config === 'locked' && (
+          <p className="hint">
+            To change the levels later, run <code>loupecam access set</code> on the server. A lost password is reset with <code>loupecam access reset</code>.
+          </p>
+        )}
+        {error && (
+          <p className="warn" role="alert">
+            {error}
+          </p>
+        )}
+        <Button className="ra-btn primary" type="submit" isDisabled={busy}>
+          {busy ? 'Saving…' : 'Finish setup'}
+        </Button>
+      </form>
+    </div>
   )
 }
 
 /** A password field that logs in; `onDone` gets the new access info. */
-function LoginForm({ onDone, placeholder = 'Password', autoFocus }: { onDone: (i: AccessInfo) => void; placeholder?: string; autoFocus?: boolean }) {
+function LoginForm({
+  onDone,
+  label = 'Password',
+  placeholder = 'Enter password',
+  autoFocus,
+  primary,
+}: {
+  onDone: (i: AccessInfo) => void
+  label?: string
+  placeholder?: string
+  autoFocus?: boolean
+  primary?: boolean
+}) {
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   return (
     <>
       <form
+        className="login-form"
         onSubmit={async (e) => {
           e.preventDefault()
           setBusy(true)
@@ -187,41 +235,64 @@ function LoginForm({ onDone, placeholder = 'Password', autoFocus }: { onDone: (i
           }
         }}
       >
-        <input type="password" autoComplete="current-password" placeholder={placeholder} value={password} onChange={(e) => setPassword(e.target.value)} autoFocus={autoFocus} />
-        <button type="submit" disabled={busy || !password}>
+        <TextInput
+          className="grow"
+          label={primary ? label : undefined}
+          ariaLabel={label}
+          type="password"
+          autoComplete="current-password"
+          placeholder={placeholder}
+          value={password}
+          onChange={setPassword}
+          autoFocus={autoFocus}
+        />
+        <Button className={primary ? 'ra-btn primary' : 'ra-btn'} type="submit" isDisabled={busy || !password}>
           {busy ? 'Checking…' : 'Log in'}
-        </button>
+        </Button>
       </form>
-      {error && <p className="warn">{error}</p>}
+      {error && (
+        <p className="warn" role="alert">
+          {error}
+        </p>
+      )}
     </>
   )
 }
 
 /** Shown when the caller has no access. */
 export function Login({ info, onDone }: { info: AccessInfo; onDone: (i: AccessInfo) => void }) {
+  const [token, setTokenValue] = useState('')
   if (info.access === 'token') {
     return (
-      <div className="auth">
-        <h2>LoupeCam</h2>
-        <p>This camera server requires an access token.</p>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault()
-            setToken(new FormData(e.currentTarget).get('token') as string)
-            location.reload()
-          }}
-        >
-          <input name="token" type="password" placeholder="Token" autoFocus />
-          <button type="submit">Connect</button>
-        </form>
+      <div className="auth-page">
+        <div className="auth-card">
+          <h1>LoupeCam</h1>
+          <p className="muted">This camera server requires an access token.</p>
+          <form
+            className="login-form"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!token.trim()) return
+              setToken(token.trim())
+              location.reload()
+            }}
+          >
+            <TextInput className="grow" label="Access token" type="password" placeholder="Paste token" value={token} onChange={setTokenValue} autoFocus />
+            <Button className="ra-btn primary" type="submit" isDisabled={!token.trim()}>
+              Connect
+            </Button>
+          </form>
+        </div>
       </div>
     )
   }
   return (
-    <div className="auth">
-      <h2>LoupeCam</h2>
-      <p>This camera is password protected.</p>
-      <LoginForm onDone={onDone} autoFocus />
+    <div className="auth-page">
+      <div className="auth-card">
+        <h1>LoupeCam</h1>
+        <p className="muted">This camera is password protected.</p>
+        <LoginForm onDone={onDone} autoFocus primary />
+      </div>
     </div>
   )
 }
@@ -234,7 +305,7 @@ export function AdminGate({ access, children }: { access: AccessState; children:
   return (
     <div className="admin-gate">
       <p className="hint">Admin password required.</p>
-      <LoginForm onDone={access.setInfo} placeholder="Admin password" />
+      <LoginForm onDone={access.setInfo} label="Admin password" placeholder="Admin password" />
     </div>
   )
 }
@@ -250,43 +321,62 @@ function Keys({ flash }: { flash: (m: string) => void }) {
   useEffect(refresh, [refresh])
   return (
     <>
-      <p className="hint">For clients that can't log in: Home Assistant or OctoPrint stream URLs (append <code>?token=KEY</code>), scripts (<code>Authorization: Bearer KEY</code>).</p>
-      <ul className="keys">
-        {keys.map((k) => (
-          <li key={k.id}>
-            <span>{k.name}</span>
-            <span className="muted">
-              {ROLE_LABEL[k.role]} · {k.lastUsed ? `used ${new Date(k.lastUsed * 1000).toLocaleDateString()}` : 'never used'}
-            </span>
-            <ConfirmButton
-              className="icon"
-              ariaLabel={`Revoke key ${k.name}`}
-              question="Revoke? Clients using it lose access."
-              yes="Revoke"
-              onConfirm={async () => {
-                await api.deleteKey(k.id).catch((e) => flash(e.message))
-                refresh()
-              }}
-            >
-              ✕
-            </ConfirmButton>
-          </li>
-        ))}
-      </ul>
+      <p className="hint">
+        For clients that can't log in: Home Assistant or OctoPrint stream URLs (append <code>?token=KEY</code>), or scripts (<code>Authorization: Bearer KEY</code>).
+      </p>
+      {keys.length > 0 && (
+        <ul className="keys">
+          {keys.map((k) => (
+            <li key={k.id} className="key-item">
+              <div className="key-main">
+                <span>{k.name}</span>
+                <span className="badge">{ROLE_LABEL[k.role]}</span>
+              </div>
+              <div className="key-meta">
+                {k.lastUsed ? <Timestamp value={k.lastUsed} prefix="Used" /> : <span className="hint">Never used</span>}
+                <ConfirmButton
+                  className="icon"
+                  ariaLabel={`Revoke key ${k.name}`}
+                  question="Revoke? Clients using it lose access."
+                  yes="Revoke"
+                  onConfirm={async () => {
+                    await api.deleteKey(k.id).catch((e) => flash(e.message))
+                    refresh()
+                  }}
+                >
+                  ✕
+                </ConfirmButton>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
       {created && (
-        <div className="new-key">
+        <div className="new-key" role="status">
           <span>
             Key for <strong>{created.name}</strong>. Copy it now; it isn't shown again:
           </span>
           <code>{created.key}</code>
-          <div className="row">
-            <button onClick={() => navigator.clipboard.writeText(created.key).then(() => flash('Copied'), () => flash('Copy failed; select the key and copy it'))}>Copy</button>
-            <button onClick={() => setCreated(null)}>Done</button>
+          <div className="row wrap">
+            <Button
+              className="ra-btn"
+              onPress={() =>
+                navigator.clipboard.writeText(created.key).then(
+                  () => flash('Copied'),
+                  () => flash('Copy failed; select the key and copy it'),
+                )
+              }
+            >
+              Copy
+            </Button>
+            <Button className="ra-btn" onPress={() => setCreated(null)}>
+              Done
+            </Button>
           </div>
         </div>
       )}
       <form
-        className="row"
+        className="key-create-form"
         onSubmit={async (e) => {
           e.preventDefault()
           try {
@@ -299,15 +389,25 @@ function Keys({ flash }: { flash: (m: string) => void }) {
           }
         }}
       >
-        <input placeholder="Name, e.g. Home Assistant" value={name} onChange={(e) => setName(e.target.value)} />
-        <select value={role} onChange={(e) => setRole(e.target.value as Role)}>
-          <option value="view">Viewer</option>
-          <option value="operate">Operator</option>
-          <option value="admin">Admin</option>
-        </select>
-        <button type="submit" disabled={!name.trim()}>
-          Create key
-        </button>
+        <TextInput label="New key name" placeholder="e.g. Home Assistant" value={name} onChange={setName} />
+        <div className="chip-field">
+          <span className="field-label">Role</span>
+          <Segmented
+            ariaLabel="API key role"
+            value={role}
+            options={[
+              ['view', 'Viewer'],
+              ['operate', 'Operator'],
+              ['admin', 'Admin'],
+            ]}
+            onChange={setRole}
+          />
+        </div>
+        <div className="row">
+          <Button className="ra-btn" type="submit" isDisabled={!name.trim()}>
+            Create key
+          </Button>
+        </div>
       </form>
     </>
   )
@@ -328,6 +428,7 @@ function ChangeLevels({ access, flash }: { access: AccessState; flash: (m: strin
   const locking = preset.config === 'locked' && info.config !== 'locked'
   return (
     <form
+      className="access-levels-form"
       onSubmit={async (e) => {
         e.preventDefault()
         const levels = levelsFrom(preset, accessPw, adminPw, keep)
@@ -358,20 +459,24 @@ function ChangeLevels({ access, flash }: { access: AccessState; flash: (m: strin
       {preset.access === 'password' && <PasswordPair label="Access password" value={accessPw} onChange={setAccessPw} optional={keep.access} />}
       {preset.config === 'password' && <PasswordPair label="Admin password" value={adminPw} onChange={setAdminPw} optional={keep.admin} />}
       {(preset.access === 'password' || preset.config === 'password') && <PlainHttpWarning />}
-      {error && <p className="warn">{error}</p>}
+      {error && (
+        <p className="warn" role="alert">
+          {error}
+        </p>
+      )}
       {lockArmed && (
-        <p className="warn">
+        <p className="warn" role="alert">
           After this, the configuration can only be changed on the server itself, with <code>loupecam access</code>. Click again to lock it.
         </p>
       )}
-      <div className="row">
-        <button className="primary" type="submit" disabled={busy}>
+      <div className="row wrap">
+        <Button className="ra-btn primary" type="submit" isDisabled={busy}>
           {busy ? 'Saving…' : lockArmed ? 'Lock the configuration' : 'Save'}
-        </button>
+        </Button>
         {lockArmed && (
-          <button type="button" onClick={() => setLockArmed(false)}>
+          <Button className="ra-btn" type="button" onPress={() => setLockArmed(false)}>
             Cancel
-          </button>
+          </Button>
         )}
       </div>
     </form>
@@ -382,7 +487,12 @@ function ChangeLevels({ access, flash }: { access: AccessState; flash: (m: strin
 export function AccessPanel({ access, flash }: { access: AccessState; flash: (m: string) => void }) {
   const info = access.info
   if (!info) return null
-  const level = info.setup === 'notNeeded' ? (info.access === 'token' ? 'Token (set on the command line)' : 'Open (local only)') : (presetOf(info.access, info.config)?.title ?? `${info.access} / ${info.config}`)
+  const level =
+    info.setup === 'notNeeded'
+      ? info.access === 'token'
+        ? 'Token (set on the command line)'
+        : 'Open (local only)'
+      : (presetOf(info.access, info.config)?.title ?? `${info.access} / ${info.config}`)
   return (
     <>
       <dl className="info">
@@ -393,7 +503,9 @@ export function AccessPanel({ access, flash }: { access: AccessState; flash: (m:
       </dl>
       {info.session && (
         <div className="row">
-          <button onClick={() => api.logout().then(access.setInfo, (e) => flash(e.message))}>Log out</button>
+          <Button className="ra-btn" onPress={() => api.logout().then(access.setInfo, (e) => flash(e.message))}>
+            Log out
+          </Button>
         </div>
       )}
       {info.setup === 'notNeeded' ? (
@@ -406,7 +518,11 @@ export function AccessPanel({ access, flash }: { access: AccessState; flash: (m:
           <Keys flash={flash} />
           <h4>Sessions</h4>
           <div className="row">
-            <ConfirmButton question="Log out everyone, including you?" yes="Log out everyone" onConfirm={async () => access.setInfo(await api.logoutAll().catch((e) => (flash(e.message), info)))}>
+            <ConfirmButton
+              question="Log out everyone, including you?"
+              yes="Log out everyone"
+              onConfirm={async () => access.setInfo(await api.logoutAll().catch((e) => (flash(e.message), info)))}
+            >
               Log out everyone
             </ConfirmButton>
           </div>

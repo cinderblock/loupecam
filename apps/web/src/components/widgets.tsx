@@ -326,9 +326,6 @@ export function ChipGroup<T extends string | number>({
   )
 }
 
-/** Temporary alias while panels migrate from Select to ChipGroup / Segmented. */
-export const Select = ChipGroup
-
 export function TextInput({
   label,
   ariaLabel,

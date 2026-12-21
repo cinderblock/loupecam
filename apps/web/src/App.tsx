@@ -99,6 +99,7 @@ function CameraApp({ access }: { access: AccessState }) {
   const [busy, setBusy] = useState(false)
   const [toast, setToast] = useState<Toast | null>(null)
   const [galleryVersion, setGalleryVersion] = useState(0)
+  const [captureCount, setCaptureCount] = useState(0)
 
   const flash = useCallback((text: string, tone: ToastTone = 'info') => {
     const next: Toast = { text, tone }
@@ -378,8 +379,8 @@ function CameraApp({ access }: { access: AccessState }) {
               <CaptureSettingsPanel s={s} storage={cam.storage} patch={cam.patch} admin={isAdmin} canOperate={canOperate} />
             </Section>
           )}
-          <Section title="Captures">
-            <Gallery version={`${galleryVersion}:${lastRecording}`} canDelete={isAdmin} />
+          <Section title="Captures" summary={captureCount > 0 ? String(captureCount) : 'Empty'}>
+            <Gallery version={`${galleryVersion}:${lastRecording}`} canDelete={isAdmin} onCount={setCaptureCount} />
           </Section>
           {s && (
             <Section title="Recording" summary={cam.record?.active ? 'Recording' : s.record.preset} defaultOpen={false}>
