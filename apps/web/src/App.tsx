@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
+import { Button, ToggleButton, ToggleButtonGroup } from 'react-aria-components'
 import { api } from './api'
 import { CaptureSettingsPanel, Controls } from './components/Controls'
 import { Gallery } from './components/Gallery'
 import { Histogram } from './components/Histogram'
-import { Section, Slider } from './components/widgets'
-import { formatExposure } from './format'
-import { Viewer, type Overlays, type Tool } from './components/Viewer'
+import { Section, Slider, UnitValue } from './components/widgets'
+import { exposureParts, formatExposure } from './format'
+import { Viewer, type Overlays, type Tool, type ViewerStatus } from './components/Viewer'
 import { UpdateBanner, UpdatesPanel } from './components/Updates'
 import { CalibrationPanel } from './components/Calibration'
 import { roleLabel, useAccess, type AccessState } from './access'
@@ -14,6 +15,12 @@ import { RecordButton, RecordPanel } from './components/Record'
 import { CastPanel } from './components/Cast'
 import type { NormRect, ScalePreset } from './types'
 import { useCamera } from './useCamera'
+
+type ToastTone = 'info' | 'ok' | 'error'
+interface Toast {
+  text: string
+  tone: ToastTone
+}
 
 function useStored<T>(key: string, initial: T): [T, (v: T) => void] {
   const [v, setV] = useState<T>(() => {
@@ -30,15 +37,47 @@ function useStored<T>(key: string, initial: T): [T, (v: T) => void] {
   return [v, set]
 }
 
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  if (!el) return false
+  return !!el.closest('input, select, textarea, button, a, [role="button"], [role="switch"], [role="slider"], [role="radio"], [role="option"], [contenteditable]')
+}
+
 export default function App() {
   const access = useAccess()
+  const [retrying, setRetrying] = useState(false)
   const info = access.info
   if (!info) {
     return (
-      <div className="auth">
-        <h2>LoupeCam</h2>
-        <p>{access.error ? `Can't reach the server: ${access.error}` : 'Connecting…'}</p>
-        {access.error && <button onClick={access.refresh}>Retry</button>}
+      <div className="auth-page">
+        <div className="auth-card">
+          <h1>LoupeCam</h1>
+          {access.error ? (
+            <>
+              <p>Can't reach the camera server at <code>{location.origin}</code>.</p>
+              <p className="hint">Check that LoupeCam is running and reachable on this network, then try again.</p>
+              <p className="hint muted">Details: {access.error}</p>
+              <div className="row">
+                <Button
+                  className="ra-btn primary"
+                  isDisabled={retrying}
+                  onPress={() => {
+                    setRetrying(true)
+                    access.refresh()
+                    window.setTimeout(() => setRetrying(false), 600)
+                  }}
+                >
+                  {retrying ? 'Retrying…' : 'Retry connection'}
+                </Button>
+              </div>
+            </>
+          ) : (
+            <div className="viewer-status tone-searching">
+              <span className="spinner" aria-hidden="true" />
+              <span>Connecting to server…</span>
+            </div>
+          )}
+        </div>
       </div>
     )
   }
@@ -49,21 +88,29 @@ export default function App() {
 }
 
 function CameraApp({ access }: { access: AccessState }) {
-  const isAdmin = access.info?.role === 'admin'
+  const role = access.info?.role ?? null
+  const isAdmin = role === 'admin'
+  const canOperate = role === 'operate' || role === 'admin'
   const [tool, setTool] = useState<Tool>('pan')
   const [overlays, setOverlays] = useStored<Overlays>('overlays', { crosshair: false, grid: false, scaleBar: true })
   // Optical magnification between specimen and sensor: objective × camera adapter.
   const [objective, setObjective] = useStored('objective', 10)
   const [adapter, setAdapter] = useStored('adapter', 0.5)
   const [busy, setBusy] = useState(false)
-  const [toast, setToast] = useState<string | null>(null)
+  const [toast, setToast] = useState<Toast | null>(null)
   const [galleryVersion, setGalleryVersion] = useState(0)
 
-  const flash = useCallback((m: string) => {
-    setToast(m)
-    window.setTimeout(() => setToast((t) => (t === m ? null : t)), 4000)
+  const flash = useCallback((text: string, tone: ToastTone = 'info') => {
+    const next: Toast = { text, tone }
+    setToast(next)
+    window.setTimeout(() => setToast((t) => (t === next ? null : t)), tone === 'error' ? 7000 : 4000)
   }, [])
-  const cam = useCamera(flash)
+  const flashError = useCallback((text: string) => flash(text, 'error'), [flash])
+  const cam = useCamera(flashError)
+  const dev = cam.state?.device ?? null
+  const hardwareRoi = dev ? (dev.hardwareRoi ?? true) : false
+  const activeTool: Tool = !canOperate || !dev ? 'pan' : tool === 'roi' && !hardwareRoi ? 'pan' : tool
+
   // "USB stick only" with no stick blocks saving, until a stick is inserted or the user
   // chooses to save on this device for now (which lasts until the next stick).
   const [localSince, setLocalSince] = useState<number | null>(null)
@@ -77,56 +124,68 @@ function CameraApp({ access }: { access: AccessState }) {
   // Calibrated scale presets (refreshed when a calibration step finishes).
   const [scalePresets, setScalePresets] = useState<ScalePreset[]>([])
   const calibAt = cam.calibration?.last?.at
-  const serial = cam.state?.device?.serial
+  const serial = dev?.serial
   useEffect(() => {
     if (!serial) return
     api.calibration().then((r) => setScalePresets(r.profile.scale), () => {})
   }, [calibAt, serial])
 
   const capture = useCallback(async () => {
-    if (busy || usbBlocked) return
+    if (busy || usbBlocked || !canOperate || !dev) return
     setBusy(true)
     try {
       const c = await api.capture(saveTo)
-      flash(`Saved ${c.name}${c.location === 'usb' ? ' to the USB stick' : ''} (${c.width}×${c.height}, ${formatExposure(c.exposureUs)})`)
+      flash(`Saved ${c.name}${c.location === 'usb' ? ' to the USB stick' : ''} (${c.width}×${c.height}, ${formatExposure(c.exposureUs)})`, 'ok')
       setGalleryVersion((v) => v + 1)
     } catch (e) {
-      flash(`Capture failed: ${(e as Error).message}`)
+      flash(`Capture failed: ${(e as Error).message}`, 'error')
     } finally {
       setBusy(false)
     }
-  }, [busy, usbBlocked, flash, saveTo])
+  }, [busy, usbBlocked, canOperate, dev, flash, saveTo])
 
   const onRegion = async (t: Tool, r: NormRect) => {
+    if (!canOperate) return
     try {
       if (t === 'wb') {
         const { gains } = await api.whiteBalance(r)
-        flash(`White balance set: ${gains.map((g) => g.toFixed(2)).join(' / ')}`)
+        flash(`White balance set: ${gains.map((g) => g.toFixed(2)).join(' / ')}`, 'ok')
       } else if (t === 'roi') {
+        if (!hardwareRoi) {
+          setTool('pan')
+          return
+        }
         await api.roi(r)
       } else if (t === 'chart') {
         await api.runCalibration({ step: 'color', region: r })
       }
       setTool('pan')
     } catch (e) {
-      flash((e as Error).message)
+      flash((e as Error).message, 'error')
     }
   }
 
-  // Keyboard shortcuts (ignored while typing in a field).
+  // Keyboard shortcuts (ignored while typing or interacting with a focused control).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement).closest('input, select, textarea')) return
-      if (e.key === ' ' || e.key === 'Enter') {
+      if (e.ctrlKey || e.metaKey || e.altKey) return
+      if (e.key === 'Escape') {
+        setTool('pan')
+        return
+      }
+      if (isInteractiveTarget(e.target)) return
+      if (e.key === ' ') {
         e.preventDefault()
         capture()
-      } else if (e.key === 'Escape') setTool('pan')
-      else if (e.key === 'r') setTool('roi')
-      else if (e.key === 'w') setTool('wb')
+      } else if ((e.key === 'r' || e.key === 'R') && canOperate && dev && hardwareRoi) {
+        setTool('roi')
+      } else if ((e.key === 'w' || e.key === 'W') && canOperate && dev) {
+        setTool('wb')
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [capture])
+  }, [capture, canOperate, dev, hardwareRoi])
 
   // The session ended (expired, or someone changed the access settings): ask again.
   const { refresh } = access
@@ -137,8 +196,26 @@ function CameraApp({ access }: { access: AccessState }) {
 
   const st = cam.state
   const s = st?.settings
-  const dev = st?.device ?? null
-  const status = !cam.connected ? 'Connecting to server…' : st?.status.state === 'searching' ? `Looking for camera… ${st.status.detail ?? ''}` : st?.status.state === 'busy' ? st.status.detail : null
+
+  const viewerStatus: ViewerStatus | null = !cam.connected
+    ? { tone: 'offline', title: 'Reconnecting to server…', detail: 'Waiting for the LoupeCam server to respond.' }
+    : st?.status.state === 'searching'
+      ? {
+          tone: 'searching',
+          title: 'Looking for camera…',
+          detail: st.status.detail || 'Connect a supported USB microscope camera. LoupeCam detects it automatically.',
+        }
+      : st?.status.state === 'busy'
+        ? { tone: 'busy', title: st.status.detail || 'Camera busy…' }
+        : null
+
+  const connState = !cam.connected
+    ? { cls: 'offline', label: 'Offline' }
+    : st?.status.state === 'streaming'
+      ? { cls: 'ok', label: 'Live' }
+      : st?.status.state === 'busy'
+        ? { cls: 'busy', label: 'Busy' }
+        : { cls: 'searching', label: 'Searching' }
 
   let umPerPixel: number | null = null
   if (dev && s && cam.stats && cam.frame) {
@@ -152,80 +229,161 @@ function CameraApp({ access }: { access: AccessState }) {
     umPerPixel = umPerSensorPixel * (fullW / sizeW) * (frameAcross / cam.frame.width)
   }
 
+  const activeOverlays = (['crosshair', 'grid', 'scaleBar'] as (keyof Overlays)[]).filter((k) => overlays[k])
+  const calibActiveCount = s ? [s.calibration.blackLevel, s.calibration.defects, s.calibration.gainStages, s.calibration.flatField, s.calibration.color, !!s.calibration.scalePreset].filter(Boolean).length : 0
+
   return (
     <div className="app">
       <header className="topbar">
-        <strong>LoupeCam</strong>
-        <span className="muted">{dev ? `${dev.model} · ${dev.serial}` : 'no camera'}</span>
+        <div className="topbar-id">
+          <strong className="brand">LoupeCam</strong>
+          <span className="muted device-label">{dev ? `${dev.model} · ${dev.serial}` : 'No camera'}</span>
+        </div>
         <span className="spacer" />
         {cam.stats && (
-          <span className="muted mono">
-            {cam.stats.width}×{cam.stats.height} · {cam.stats.fps.toFixed(1)} fps · {formatExposure(cam.stats.exposureUs)} · {cam.stats.gain.toFixed(2)}×
-          </span>
+          <div className="topbar-stats muted mono" aria-label="Live camera telemetry">
+            <span>{cam.stats.width}×{cam.stats.height}</span>
+            <span aria-hidden="true">·</span>
+            <UnitValue value={{ num: cam.stats.fps.toFixed(1), unit: 'fps' }} />
+            <span aria-hidden="true">·</span>
+            <UnitValue value={exposureParts(cam.stats.exposureUs)} />
+            <span aria-hidden="true">·</span>
+            <span>{cam.stats.gain.toFixed(2)}×</span>
+          </div>
         )}
-        <span className={cam.connected && st?.status.state === 'streaming' ? 'dot ok' : 'dot'} />
-        {access.info?.setup === 'done' && <span className="muted">{roleLabel(access.info.role)}</span>}
-        {access.info?.session && <button onClick={() => api.logout().then(access.setInfo, (e) => flash(e.message))}>Log out</button>}
+        <span className={`status-pill ${connState.cls}`} role="status" aria-live="polite">
+          <span className="status-dot" aria-hidden="true" />
+          <span>{connState.label}</span>
+        </span>
+        {(access.info?.setup === 'done' || role === 'view') && (
+          <span className="role-pill">{role === 'view' ? 'View-only' : roleLabel(role)}</span>
+        )}
+        {access.info?.session && (
+          <Button className="ra-btn" onPress={() => api.logout().then(access.setInfo, (e) => flashError(e.message))}>
+            Log out
+          </Button>
+        )}
       </header>
-      {cam.update && <UpdateBanner u={cam.update} admin={isAdmin} onError={flash} />}
+      {cam.update && <UpdateBanner u={cam.update} admin={isAdmin} onError={flashError} />}
       <main className="main">
         <div className="stage">
-          <div className="toolbar">
-            {(
-              [
-                ['pan', 'Pan / zoom', 'Esc'],
-                ['roi', 'Draw ROI', 'R'],
-                ['wb', 'White-balance region', 'W'],
-              ] as [Tool, string, string][]
-            ).map(([t, label, key]) => (
-              <button key={t} className={tool === t ? 'active' : ''} onClick={() => setTool(t)} title={`${label} (${key})`}>
-                {label}
-              </button>
-            ))}
+          <div className="toolbar" role="toolbar" aria-label="Viewer tools and actions">
+            <ToggleButtonGroup
+              className="toolbar-group"
+              aria-label="Pointer tool"
+              selectionMode="single"
+              disallowEmptySelection
+              selectedKeys={[activeTool === 'chart' ? 'pan' : activeTool]}
+              onSelectionChange={(keys) => {
+                const next = [...keys][0] as Tool | undefined
+                if (next) setTool(next)
+              }}
+            >
+              <ToggleButton id="pan" className="tool-btn" aria-label="Pan and zoom (Escape)">
+                Pan / zoom
+              </ToggleButton>
+              <ToggleButton
+                id="roi"
+                className="tool-btn"
+                isDisabled={!dev || !canOperate || !hardwareRoi}
+                aria-label={!hardwareRoi && dev ? 'Draw ROI (unavailable for this camera)' : 'Draw region of interest (R)'}
+              >
+                Draw ROI
+              </ToggleButton>
+              <ToggleButton id="wb" className="tool-btn" isDisabled={!dev || !canOperate} aria-label="White-balance region (W)">
+                White balance
+              </ToggleButton>
+            </ToggleButtonGroup>
+
+            <span className="toolbar-sep" aria-hidden="true" />
+
+            <ToggleButtonGroup
+              className="toolbar-group"
+              aria-label="View overlays"
+              selectionMode="multiple"
+              isDisabled={!dev}
+              selectedKeys={activeOverlays}
+              onSelectionChange={(keys) => {
+                const set = new Set([...keys].map(String))
+                setOverlays({ crosshair: set.has('crosshair'), grid: set.has('grid'), scaleBar: set.has('scaleBar') })
+              }}
+            >
+              <ToggleButton id="crosshair" className="tool-btn">
+                Crosshair
+              </ToggleButton>
+              <ToggleButton id="grid" className="tool-btn">
+                Grid
+              </ToggleButton>
+              <ToggleButton id="scaleBar" className="tool-btn">
+                Scale bar
+              </ToggleButton>
+            </ToggleButtonGroup>
+
             <span className="spacer" />
-            {(['crosshair', 'grid', 'scaleBar'] as (keyof Overlays)[]).map((k) => (
-              <button key={k} className={overlays[k] ? 'active' : ''} onClick={() => setOverlays({ ...overlays, [k]: !overlays[k] })}>
-                {k === 'scaleBar' ? 'Scale bar' : k[0].toUpperCase() + k.slice(1)}
-              </button>
-            ))}
-            {usbBlocked && !cam.record?.active && (
-              <span className="usb-blocked">
-                No USB stick
-                <button onClick={() => setLocalSince(cam.usbInsertions)} title="Save captures and recordings on this device until a USB stick is inserted">
-                  Save on this device
-                </button>
+
+            {!canOperate && <span className="hint view-only-note">View-only access</span>}
+
+            {canOperate && usbBlocked && !cam.record?.active && (
+              <span className="usb-blocked" role="status">
+                <span>No USB stick</span>
+                <Button className="ra-btn" onPress={() => setLocalSince(cam.usbInsertions)}>
+                  Save here for now
+                </Button>
               </span>
             )}
-            <RecordButton status={cam.record} disabled={!dev || usbBlocked} location={saveTo} onError={flash} />
-            <button className="primary" disabled={busy || !dev || usbBlocked} onClick={capture} title="Capture (Space)">
-              {busy ? 'Capturing…' : 'Capture'}
-            </button>
+
+            <div className="toolbar-actions">
+              <RecordButton status={cam.record} disabled={!dev || !canOperate || usbBlocked} location={saveTo} onError={flashError} />
+              <Button className="ra-btn primary" isDisabled={busy || !dev || !canOperate || usbBlocked} aria-label="Capture still (Space)" onPress={capture}>
+                {busy ? 'Capturing…' : 'Capture'}
+              </Button>
+            </div>
           </div>
-          <Viewer frame={cam.frame} tool={tool} overlays={overlays} umPerPixel={umPerPixel} onRegion={onRegion} message={status ?? undefined} />
+          <Viewer
+            frame={cam.frame}
+            tool={activeTool}
+            overlays={overlays}
+            umPerPixel={umPerPixel}
+            onRegion={onRegion}
+            onCancelTool={() => setTool('pan')}
+            status={viewerStatus}
+          />
         </div>
-        <aside className="sidebar">
+        <aside className="sidebar" aria-label="Camera controls and settings">
           {cam.stats && (
             <div className="histo-wrap">
               <Histogram bins={cam.stats.histogram} clipped={cam.stats.clipped} />
             </div>
           )}
-          {s && <Controls s={s} device={dev} stats={cam.stats} patch={cam.patch} onWhiteBalanceOnce={() => api.whiteBalance(null).catch((e) => flash(e.message))} onClearRoi={() => api.roi(null).catch((e) => flash(e.message))} />}
           {s && (
-            <Section title="Capture">
+            <Controls
+              s={s}
+              device={dev}
+              stats={cam.stats}
+              patch={cam.patch}
+              onWhiteBalanceOnce={() => api.whiteBalance(null).catch((e) => flashError(e.message))}
+              onClearRoi={() => api.roi(null).catch((e) => flashError(e.message))}
+            />
+          )}
+          {s && (
+            <Section title="Capture" summary={`${s.capture.format.toUpperCase()}${s.capture.fullResolution ? ' · Full res' : ''}`}>
               <CaptureSettingsPanel s={s} storage={cam.storage} patch={cam.patch} admin={isAdmin} />
             </Section>
           )}
+          <Section title="Captures">
+            <Gallery version={`${galleryVersion}:${lastRecording}`} canDelete={isAdmin} />
+          </Section>
           {s && (
-            <Section title="Recording" defaultOpen={false}>
+            <Section title="Recording" summary={cam.record?.active ? 'Recording' : s.record.preset} defaultOpen={false}>
               <RecordPanel s={s} device={dev} status={cam.record} patch={cam.patch} />
             </Section>
           )}
-          <Section title="Cast to display" defaultOpen={false}>
-            <CastPanel cast={cam.cast} onError={flash} />
+          <Section title="Cast to display" summary={cam.cast ? 'Casting' : 'Camera'} defaultOpen={false}>
+            <CastPanel cast={cam.cast} onError={flashError} />
           </Section>
-          <Section title="Scale" defaultOpen={false}>
+          <Section title="Scale" summary={s?.calibration.scalePreset ?? `${objective.toFixed(objective < 10 ? 1 : 0)}× · ${adapter.toFixed(2)}×`} defaultOpen={false}>
             {s?.calibration.scalePreset ? (
-              <p className="hint">Using the calibrated preset “{s.calibration.scalePreset}” (change it under Calibration).</p>
+              <p className="hint">Using the calibrated preset “{s.calibration.scalePreset}” (change it under Calibration → Scale).</p>
             ) : (
               <>
                 <Slider label="Objective" value={objective} min={0.1} max={100} log format={(v) => `${v.toFixed(v < 10 ? 2 : 0)}×`} onChange={setObjective} />
@@ -235,58 +393,59 @@ function CameraApp({ access }: { access: AccessState }) {
             )}
           </Section>
           {s && (
-            <Section title="Calibration" defaultOpen={false}>
+            <Section title="Calibration" summary={calibActiveCount > 0 ? `${calibActiveCount} active` : 'Off'} defaultOpen={false}>
               <AdminGate access={access}>
-              <CalibrationPanel
-                s={s}
-                device={dev}
-                status={cam.calibration}
-                patch={cam.patch}
-                flash={flash}
-                startChartBox={() => {
-                  setTool('chart')
-                  flash('Drag a box tightly around the colour chart patches')
-                }}
-              />
+                <CalibrationPanel
+                  s={s}
+                  device={dev}
+                  status={cam.calibration}
+                  patch={cam.patch}
+                  flash={flash}
+                  startChartBox={() => {
+                    setTool('chart')
+                    flash('Drag a box tightly around the color chart patches.')
+                  }}
+                />
               </AdminGate>
             </Section>
           )}
-          <Section title="Captures">
-            <Gallery version={`${galleryVersion}:${lastRecording}`} canDelete={isAdmin} />
-          </Section>
           {s && (
-            <Section title="About & updates" defaultOpen={false}>
+            <Section title="About & updates" summary={cam.update?.available ? `v${cam.update.available.version} available` : cam.update ? `v${cam.update.currentVersion}` : undefined} defaultOpen={false}>
               <UpdatesPanel u={cam.update} s={s} patch={cam.patch} admin={isAdmin} />
             </Section>
           )}
-          <Section title="Access & security" defaultOpen={false}>
+          <Section title="Access & security" summary={roleLabel(role)} defaultOpen={false}>
             <AccessPanel access={access} flash={flash} />
           </Section>
           {dev && (
-            <Section title="Camera" defaultOpen={false}>
+            <Section title="Camera" summary={dev.model} defaultOpen={false}>
               <dl className="info">
                 <dt>Model</dt>
                 <dd>{dev.model}</dd>
                 <dt>Serial</dt>
-                <dd>{dev.serial}</dd>
+                <dd className="mono">{dev.serial}</dd>
                 <dt>Produced</dt>
-                <dd>{dev.productionDate ?? '?'}</dd>
+                <dd className="mono">{dev.productionDate ?? 'Unknown'}</dd>
                 <dt>Firmware</dt>
-                <dd>{dev.firmwareVersion}</dd>
+                <dd className="mono">{dev.firmwareVersion}</dd>
                 <dt>Hardware</dt>
-                <dd>{dev.hardwareVersion}</dd>
+                <dd className="mono">{dev.hardwareVersion}</dd>
                 <dt>FPGA</dt>
-                <dd>{dev.fpgaVersion}</dd>
-                <dt>Pixel</dt>
-                <dd>{dev.pixelSizeUm} µm</dd>
+                <dd className="mono">{dev.fpgaVersion}</dd>
+                <dt>Pixel size</dt>
+                <dd>
+                  <UnitValue value={{ num: String(dev.pixelSizeUm), unit: 'µm' }} />
+                </dd>
                 {cam.stats && (
                   <>
                     <dt>Frames</dt>
-                    <dd>
+                    <dd className="mono">
                       {cam.stats.frames} ({cam.stats.dropped} dropped, {cam.stats.sequenceGaps} lost)
                     </dd>
                     <dt>Sensor max</dt>
-                    <dd>{cam.stats.maxFps.toFixed(1)} fps</dd>
+                    <dd>
+                      <UnitValue value={{ num: cam.stats.maxFps.toFixed(1), unit: 'fps' }} />
+                    </dd>
                   </>
                 )}
               </dl>
@@ -294,7 +453,14 @@ function CameraApp({ access }: { access: AccessState }) {
           )}
         </aside>
       </main>
-      {toast && <div className="toast">{toast}</div>}
+      {toast && (
+        <div className={`toast tone-${toast.tone}`} role={toast.tone === 'error' ? 'alert' : 'status'} aria-live={toast.tone === 'error' ? 'assertive' : 'polite'}>
+          <span>{toast.text}</span>
+          <Button className="ra-btn icon toast-close" aria-label="Dismiss notification" onPress={() => setToast(null)}>
+            ✕
+          </Button>
+        </div>
+      )}
     </div>
   )
 }

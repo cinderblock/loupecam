@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Button } from 'react-aria-components'
 import type { NormRect } from '../types'
 
 export type Tool = 'pan' | 'roi' | 'wb' | 'chart'
@@ -9,15 +10,22 @@ export interface Overlays {
   scaleBar: boolean
 }
 
+export interface ViewerStatus {
+  tone: 'busy' | 'searching' | 'offline'
+  title: string
+  detail?: string
+}
+
 interface Props {
   frame: ImageBitmap | null
   tool: Tool
   overlays: Overlays
   /** Micrometres per preview pixel, for the scale bar (null = unknown). */
   umPerPixel: number | null
-  /** Called with a region drawn with the ROI or WB tool. */
+  /** Called with a region drawn with the ROI, WB, or chart tool. */
   onRegion: (tool: Tool, r: NormRect) => void
-  message?: string
+  onCancelTool?: () => void
+  status?: ViewerStatus | null
 }
 
 interface View {
@@ -28,6 +36,12 @@ interface View {
   cy: number
 }
 
+const TOOL_PROMPTS: Record<Exclude<Tool, 'pan'>, string> = {
+  roi: 'Drag a rectangle on the image to set the readout region (ROI).',
+  wb: 'Drag over a white or neutral grey area to balance color.',
+  chart: 'Drag tightly around the 24 color chart patches.',
+}
+
 /** Pick a "nice" scale-bar length (1, 2, 5 × 10ⁿ µm) near `target` µm. */
 function niceLength(target: number): number {
   const p = Math.pow(10, Math.floor(Math.log10(target)))
@@ -35,7 +49,7 @@ function niceLength(target: number): number {
   return (m >= 5 ? 5 : m >= 2 ? 2 : 1) * p
 }
 
-export function Viewer({ frame, tool, overlays, umPerPixel, onRegion, message }: Props) {
+export function Viewer({ frame, tool, overlays, umPerPixel, onRegion, onCancelTool, status }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const [view, setView] = useState<View>({ zoom: null, cx: 0, cy: 0 })
   const [size, setSize] = useState({ w: 1, h: 1 })
@@ -68,12 +82,36 @@ export function Viewer({ frame, tool, overlays, umPerPixel, onRegion, message }:
   // Screen (device px) <-> image px.
   const toImage = (sx: number, sy: number) => ({ x: (sx - size.w / 2) / zoom + cx, y: (sy - size.h / 2) / zoom + cy })
 
+  const fit = useCallback(() => setView({ zoom: null, cx: 0, cy: 0 }), [])
+  const actualPixels = useCallback(() => {
+    if (!frame) return
+    setView((v) => ({ zoom: 1, cx: v.zoom === null ? frame.width / 2 : v.cx, cy: v.zoom === null ? frame.height / 2 : v.cy }))
+  }, [frame])
+
+  // Keyboard zoom shortcuts: F (fit) and 1 (1:1 actual pixels), ignored inside interactive controls.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!frame || e.ctrlKey || e.metaKey || e.altKey) return
+      const target = e.target as HTMLElement | null
+      if (target?.closest('input, select, textarea, button, a, [role="button"], [role="switch"], [role="slider"], [role="radio"], [contenteditable]')) return
+      if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault()
+        fit()
+      } else if (e.key === '1') {
+        e.preventDefault()
+        actualPixels()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [frame, fit, actualPixels])
+
   useEffect(() => {
     const c = canvas.current!
     c.width = size.w
     c.height = size.h
     const g = c.getContext('2d')!
-    g.fillStyle = '#111'
+    g.fillStyle = '#0e1013'
     g.fillRect(0, 0, size.w, size.h)
     if (!frame) return
     g.imageSmoothingEnabled = zoom < 2
@@ -113,19 +151,20 @@ export function Viewer({ frame, tool, overlays, umPerPixel, onRegion, message }:
       const px = len / umPerScreen
       const x = size.w - px - 24 * dpr
       const y = size.h - 28 * dpr
-      g.fillStyle = 'rgba(0,0,0,0.55)'
-      g.fillRect(x - 8 * dpr, y - 22 * dpr, px + 16 * dpr, 34 * dpr)
+      g.fillStyle = 'rgba(14,16,19,0.75)'
+      g.fillRect(x - 10 * dpr, y - 24 * dpr, px + 20 * dpr, 36 * dpr)
       g.fillStyle = '#fff'
       g.fillRect(x, y, px, 4 * dpr)
       g.font = `${12 * dpr}px system-ui, sans-serif`
       g.textAlign = 'center'
-      g.fillText(len >= 1000 ? `${len / 1000} mm` : `${len} µm`, x + px / 2, y - 6 * dpr)
+      g.fillText(len >= 1000 ? `${len / 1000}\u00A0mm` : `${len}\u00A0µm`, x + px / 2, y - 7 * dpr)
     }
     if (sel) {
       const a = { x: Math.min(sel.x0, sel.x1), y: Math.min(sel.y0, sel.y1) }
       const w = Math.abs(sel.x1 - sel.x0)
       const h = Math.abs(sel.y1 - sel.y0)
       g.strokeStyle = tool === 'wb' ? '#ffd23f' : tool === 'chart' ? '#ff6bd5' : '#3fa9ff'
+      g.lineWidth = 2 * dpr
       g.setLineDash([6 * dpr, 4 * dpr])
       g.strokeRect(ox + a.x * zoom, oy + a.y * zoom, w * zoom, h * zoom)
       g.setLineDash([])
@@ -137,7 +176,6 @@ export function Viewer({ frame, tool, overlays, umPerPixel, onRegion, message }:
     const dpr = window.devicePixelRatio || 1
     return { x: (e.clientX - r.left) * dpr, y: (e.clientY - r.top) * dpr }
   }
-  const fit = () => setView({ zoom: null, cx: 0, cy: 0 })
   const minZoom = fitZoom / 4
   const twoFingers = () => {
     const [a, b] = [...pointers.current.values()]
@@ -159,7 +197,9 @@ export function Viewer({ frame, tool, overlays, umPerPixel, onRegion, message }:
     <div className="viewer">
       <canvas
         ref={canvas}
-        className={`tool-${tool === 'chart' ? 'roi' : tool}`}
+        role="img"
+        aria-label={frame ? `Live microscope view (${frame.width} by ${frame.height} pixels)` : 'Live microscope view (no image)'}
+        className={frame ? `tool-${tool === 'chart' ? 'roi' : tool}` : 'tool-idle'}
         onWheel={(e) => {
           if (!frame) return
           const p = dev(e)
@@ -169,6 +209,7 @@ export function Viewer({ frame, tool, overlays, umPerPixel, onRegion, message }:
           setView({ zoom: nz, cx: before.x - (p.x - size.w / 2) / nz, cy: before.y - (p.y - size.h / 2) / nz })
         }}
         onPointerDown={(e) => {
+          if (!frame) return
           ;(e.target as Element).setPointerCapture(e.pointerId)
           const p = dev(e)
           pointers.current.set(e.pointerId, p)
@@ -199,6 +240,7 @@ export function Viewer({ frame, tool, overlays, umPerPixel, onRegion, message }:
           }
         }}
         onPointerMove={(e) => {
+          if (!frame) return
           const p = dev(e)
           if (pointers.current.has(e.pointerId)) pointers.current.set(e.pointerId, p)
           if (pinch.current && pointers.current.size === 2) {
@@ -239,18 +281,42 @@ export function Viewer({ frame, tool, overlays, umPerPixel, onRegion, message }:
             setSel(null)
           }
         }}
-        onDoubleClick={fit}
+        onDoubleClick={() => frame && fit()}
       />
-      {message && <div className="viewer-message">{message}</div>}
-      <div className="viewer-zoom">
-        <button onClick={fit} title="Fit (F)">
-          Fit
-        </button>
-        <button onClick={() => setView({ zoom: 1, cx, cy })} title="Actual pixels (1)">
-          1:1
-        </button>
-        <span>{Math.round(zoom * 100)}%</span>
-      </div>
+      {tool !== 'pan' && frame && (
+        <div className="viewer-tool-banner" role="status" aria-live="polite">
+          <span>{TOOL_PROMPTS[tool]}</span>
+          {onCancelTool && (
+            <Button className="ra-btn" onPress={onCancelTool}>
+              Cancel
+            </Button>
+          )}
+        </div>
+      )}
+      {status && (
+        <div className="viewer-message" role="status" aria-live="polite">
+          <div className={`viewer-status tone-${status.tone}`}>
+            <span className="spinner" aria-hidden="true" />
+            <div className="viewer-status-text">
+              <strong>{status.title}</strong>
+              {status.detail && <span className="muted">{status.detail}</span>}
+            </div>
+          </div>
+        </div>
+      )}
+      {frame && (
+        <div className="viewer-zoom" role="group" aria-label="Zoom controls">
+          <Button className="ra-btn zoom-btn" aria-label="Fit image to window (F)" onPress={fit}>
+            Fit
+          </Button>
+          <Button className="ra-btn zoom-btn" aria-label="Actual pixels, 1:1 (1)" onPress={actualPixels}>
+            1:1
+          </Button>
+          <span className="mono zoom-pct" aria-live="off">
+            {Math.round(zoom * 100)}%
+          </span>
+        </div>
+      )}
     </div>
   )
 }
