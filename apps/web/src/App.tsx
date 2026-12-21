@@ -333,7 +333,14 @@ function CameraApp({ access }: { access: AccessState }) {
             )}
 
             <div className="toolbar-actions">
-              <RecordButton status={cam.record} disabled={!dev || !canOperate || usbBlocked} location={saveTo} onError={flashError} />
+              <RecordButton
+                status={cam.record}
+                mode={s?.record.mode}
+                timelapseStills={s?.record.timelapseStills}
+                disabled={!dev || !canOperate || usbBlocked}
+                location={saveTo}
+                onError={flashError}
+              />
               <Button className="ra-btn primary" isDisabled={busy || !dev || !canOperate || usbBlocked} aria-label="Capture still (Space)" onPress={capture}>
                 {busy ? 'Capturing…' : 'Capture'}
               </Button>
@@ -361,13 +368,14 @@ function CameraApp({ access }: { access: AccessState }) {
               device={dev}
               stats={cam.stats}
               patch={cam.patch}
+              canOperate={canOperate}
               onWhiteBalanceOnce={() => api.whiteBalance(null).catch((e) => flashError(e.message))}
               onClearRoi={() => api.roi(null).catch((e) => flashError(e.message))}
             />
           )}
           {s && (
             <Section title="Capture" summary={`${s.capture.format.toUpperCase()}${s.capture.fullResolution ? ' · Full res' : ''}`}>
-              <CaptureSettingsPanel s={s} storage={cam.storage} patch={cam.patch} admin={isAdmin} />
+              <CaptureSettingsPanel s={s} storage={cam.storage} patch={cam.patch} admin={isAdmin} canOperate={canOperate} />
             </Section>
           )}
           <Section title="Captures">
@@ -375,7 +383,7 @@ function CameraApp({ access }: { access: AccessState }) {
           </Section>
           {s && (
             <Section title="Recording" summary={cam.record?.active ? 'Recording' : s.record.preset} defaultOpen={false}>
-              <RecordPanel s={s} device={dev} status={cam.record} patch={cam.patch} />
+              <RecordPanel s={s} device={dev} status={cam.record} patch={cam.patch} canOperate={canOperate} />
             </Section>
           )}
           <Section title="Cast to display" summary={cam.cast ? 'Casting' : 'Camera'} defaultOpen={false}>

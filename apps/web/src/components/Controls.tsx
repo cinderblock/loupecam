@@ -1,6 +1,7 @@
+import { Button } from 'react-aria-components'
 import type { DeviceSummary, LiveStats, Patch, Settings, StorageStatus } from '../types'
-import { formatExposure } from '../format'
-import { Section, Segmented, Select, Slider, Toggle } from './widgets'
+import { formatExposure, parseExposureUs, parsePercentFraction } from '../format'
+import { ChipGroup, Section, Segmented, Slider, Toggle } from './widgets'
 
 interface Props {
   s: Settings
@@ -9,85 +10,180 @@ interface Props {
   patch: (p: Patch<Settings>) => void
   onWhiteBalanceOnce: () => void
   onClearRoi: () => void
+  canOperate?: boolean
 }
 
-/** The vendor software's default (colour temperature 6503 K). */
+/** The vendor software's default (color temperature 6503 K). */
 const DAYLIGHT: [number, number, number] = [1.53, 1.0, 1.71]
 
-export function Controls({ s, device, stats, patch, onWhiteBalanceOnce, onClearRoi }: Props) {
+export function Controls({ s, device, stats, patch, onWhiteBalanceOnce, onClearRoi, canOperate = true }: Props) {
   const maxGain = device?.maxGain ?? 16
-  const resolutions = device?.resolutions ?? [[0, 0]]
+  const resolutions = device?.resolutions ?? []
+  const hardwareRoi = device ? (device.hardwareRoi ?? true) : false
+  const disabled = !canOperate || !device
+  const bitDepthOptions: [8 | 12, string][] =
+    device && device.maxBitDepth < 12
+      ? [[8, '8-bit']]
+      : [
+          [8, '8-bit'],
+          [12, '12-bit'],
+        ]
+
+  const currentRes = resolutions[s.sizeIndex]
+  const sensorSummary = currentRes ? `${currentRes[0]}×${currentRes[1]} · ${s.bitDepth}-bit` : 'No camera'
+  const wbSummary = s.whiteBalance.mode === 'auto' ? 'Auto' : 'Manual'
+  const colorSummary = s.color.monochrome ? 'Monochrome' : s.color.negative ? 'Negative' : s.color.correction ? 'Standard' : 'Uncorrected'
+  const toneSummary = typeof s.tone.curve === 'number' ? `Gamma ${s.tone.curve.toFixed(1)}` : s.tone.curve === 'srgb' ? 'sRGB' : 'Linear'
+  const orientParts = [
+    s.orientation.rotation ? `${s.orientation.rotation}°` : null,
+    s.orientation.flipHorizontal ? 'Flip H' : null,
+    s.orientation.flipVertical ? 'Flip V' : null,
+  ].filter(Boolean)
+  const orientSummary = orientParts.length ? orientParts.join(' · ') : '0°'
+
   return (
     <>
-      <Section title="Exposure" right={<Toggle label="Auto" checked={s.autoExposure} onChange={(v) => patch({ autoExposure: v })} />}>
+      <Section
+        title="Exposure"
+        summary={s.autoExposure ? 'Auto' : formatExposure(stats?.exposureUs || s.exposureUs)}
+        right={<Toggle label="Auto" checked={s.autoExposure} disabled={disabled} onChange={(v) => patch({ autoExposure: v })} />}
+      >
         <Slider
           label="Time"
           value={stats?.exposureUs || s.exposureUs}
           min={50}
           max={2_000_000}
           log
-          disabled={s.autoExposure}
+          disabled={disabled || s.autoExposure}
           format={formatExposure}
+          parse={parseExposureUs}
           onChange={(v) => patch({ exposureUs: Math.round(v) })}
         />
-        <Slider label="Gain" value={s.gain} min={1} max={maxGain} log disabled={s.autoExposure} format={(v) => `${v.toFixed(2)}×`} onChange={(v) => patch({ gain: v })} />
+        <Slider
+          label="Gain"
+          value={s.gain}
+          min={1}
+          max={maxGain}
+          log
+          disabled={disabled || s.autoExposure}
+          format={(v) => `${v.toFixed(2)}×`}
+          onChange={(v) => patch({ gain: v })}
+        />
         {s.autoExposure && (
           <>
-            <Slider label="Target" value={s.aeTarget} min={0.02} max={0.6} log format={(v) => `${(v * 100).toFixed(0)}%`} onChange={(v) => patch({ aeTarget: v })} hint="Mean brightness auto exposure aims for (linear; 18% = mid grey)." />
-            <Slider label="Max time" value={s.aeMaxExposureUs} min={1000} max={2_000_000} log format={formatExposure} onChange={(v) => patch({ aeMaxExposureUs: Math.round(v) })} />
-            <Slider label="Max gain" value={s.aeMaxGain} min={1} max={maxGain} log format={(v) => `${v.toFixed(1)}×`} onChange={(v) => patch({ aeMaxGain: v })} />
+            <Slider
+              label="Target"
+              value={s.aeTarget}
+              min={0.02}
+              max={0.6}
+              log
+              disabled={disabled}
+              format={(v) => `${(v * 100).toFixed(0)}%`}
+              parse={parsePercentFraction}
+              hint="Mean brightness auto exposure aims for (linear; 18% is mid grey)."
+              onChange={(v) => patch({ aeTarget: v })}
+            />
+            <Slider
+              label="Max time"
+              value={s.aeMaxExposureUs}
+              min={1000}
+              max={2_000_000}
+              log
+              disabled={disabled}
+              format={formatExposure}
+              parse={parseExposureUs}
+              onChange={(v) => patch({ aeMaxExposureUs: Math.round(v) })}
+            />
+            <Slider
+              label="Max gain"
+              value={s.aeMaxGain}
+              min={1}
+              max={maxGain}
+              log
+              disabled={disabled}
+              format={(v) => `${v.toFixed(1)}×`}
+              onChange={(v) => patch({ aeMaxGain: v })}
+            />
           </>
         )}
-        <Select
+        <ChipGroup
           label="Anti-flicker"
           value={s.antiFlicker}
+          disabled={disabled}
           options={[
             ['off', 'Off'],
-            ['50hz', '50 Hz'],
-            ['60hz', '60 Hz'],
+            ['50hz', '50\u00A0Hz'],
+            ['60hz', '60\u00A0Hz'],
           ]}
           onChange={(v) => patch({ antiFlicker: v })}
         />
       </Section>
 
-      <Section title="Sensor">
-        <Select
-          label="Resolution"
-          value={s.sizeIndex}
-          options={resolutions.map(([w, h], i) => [i, `${w} × ${h}`] as [number, string])}
-          onChange={(v) => patch({ sizeIndex: v, roi: null })}
-        />
-        <Segmented
-          value={s.bitDepth}
-          options={[
-            [8, '8-bit'],
-            [12, '12-bit'],
-          ]}
-          onChange={(v) => patch({ bitDepth: v })}
-        />
-        <Select
+      <Section title="Sensor" summary={sensorSummary}>
+        {resolutions.length > 0 ? (
+          <ChipGroup
+            label="Resolution"
+            value={s.sizeIndex}
+            disabled={disabled}
+            options={resolutions.map(([w, h], i) => [i, `${w}×${h}`] as [number, string])}
+            onChange={(v) => patch({ sizeIndex: v, roi: null })}
+          />
+        ) : (
+          <p className="hint">Connect a camera to choose sensor resolution.</p>
+        )}
+        <div className="chip-field">
+          <span className="field-label">Bit depth</span>
+          <Segmented
+            ariaLabel="Sensor bit depth"
+            value={s.bitDepth}
+            disabled={disabled || bitDepthOptions.length < 2}
+            options={bitDepthOptions}
+            onChange={(v) => patch({ bitDepth: v })}
+          />
+        </div>
+        <ChipGroup
           label="Readout speed"
           value={s.speed}
+          disabled={disabled}
+          hint="Slower readout reduces sensor noise."
           options={[
-            [0, 'Slowest (least noise)'],
+            [0, 'Slowest'],
             [1, 'Slow'],
             [2, 'Fast'],
             [3, 'Fastest'],
           ]}
           onChange={(v) => patch({ speed: v })}
         />
-        {s.sizeIndex > 0 && <Toggle label="Binning (sum pixels instead of skipping)" checked={s.binning} onChange={(v) => patch({ binning: v })} />}
+        {s.sizeIndex > 0 && (
+          <Toggle
+            label="Binning (sum pixels instead of skipping)"
+            checked={s.binning}
+            disabled={disabled}
+            onChange={(v) => patch({ binning: v })}
+          />
+        )}
         <div className="row">
-          <span className="muted">ROI: {s.roi ? `${s.roi.width}×${s.roi.height} at ${s.roi.x},${s.roi.y}` : 'full frame'}</span>
-          {s.roi && <button onClick={onClearRoi}>Clear ROI</button>}
+          <span className="muted">
+            {device && !hardwareRoi
+              ? 'ROI: not supported by this camera'
+              : `ROI: ${s.roi ? `${s.roi.width}×${s.roi.height} at ${s.roi.x}, ${s.roi.y}` : 'full frame'}`}
+          </span>
+          {s.roi && hardwareRoi && (
+            <Button className="ra-btn" isDisabled={disabled} onPress={onClearRoi}>
+              Clear ROI
+            </Button>
+          )}
         </div>
       </Section>
 
       <Section
         title="White balance"
+        summary={wbSummary}
         right={
           <Segmented
+            ariaLabel="White balance mode"
             value={s.whiteBalance.mode}
+            disabled={disabled}
             options={[
               ['manual', 'Manual'],
               ['auto', 'Auto'],
@@ -104,7 +200,7 @@ export function Controls({ s, device, stats, patch, onWhiteBalanceOnce, onClearR
             min={0.25}
             max={4}
             log
-            disabled={s.whiteBalance.mode === 'auto'}
+            disabled={disabled || s.whiteBalance.mode === 'auto'}
             format={(v) => v.toFixed(2)}
             onChange={(v) => {
               const g = [...s.whiteBalance.gains] as [number, number, number]
@@ -114,30 +210,31 @@ export function Controls({ s, device, stats, patch, onWhiteBalanceOnce, onClearR
           />
         ))}
         <div className="row wrap">
-          <button onClick={() => patch({ whiteBalance: { mode: 'manual', gains: DAYLIGHT } })} title="The vendor software's default">
-            Daylight
-          </button>
-          <button onClick={onWhiteBalanceOnce} title="Grey-world balance over the whole frame">
-            Once
-          </button>
+          <Button className="ra-btn" isDisabled={disabled} onPress={() => patch({ whiteBalance: { mode: 'manual', gains: DAYLIGHT } })}>
+            Daylight (6503 K)
+          </Button>
+          <Button className="ra-btn" isDisabled={disabled} onPress={onWhiteBalanceOnce}>
+            Auto once
+          </Button>
         </div>
-        <p className="hint">Tip: pick the white-balance tool and drag over something white or grey.</p>
+        <p className="hint">Auto once balances across the full frame. For a specific area, pick White balance in the toolbar and drag over something white or grey.</p>
       </Section>
 
-      <Section title="Color">
-        <Toggle label="Color correction matrix" checked={s.color.correction} onChange={(v) => patch({ color: { correction: v } })} />
-        <Slider label="Saturation" value={s.color.saturation} min={0} max={2} onChange={(v) => patch({ color: { saturation: v } })} />
-        <Slider label="Hue" value={s.color.hue} min={-180} max={180} step={1} format={(v) => `${v.toFixed(0)}°`} onChange={(v) => patch({ color: { hue: v } })} />
+      <Section title="Color" summary={colorSummary} defaultOpen={false}>
+        <Toggle label="Color correction matrix" checked={s.color.correction} disabled={!canOperate} onChange={(v) => patch({ color: { correction: v } })} />
+        <Slider label="Saturation" value={s.color.saturation} min={0} max={2} disabled={!canOperate} onChange={(v) => patch({ color: { saturation: v } })} />
+        <Slider label="Hue" value={s.color.hue} min={-180} max={180} step={1} disabled={!canOperate} format={(v) => `${v.toFixed(0)}°`} onChange={(v) => patch({ color: { hue: v } })} />
         <div className="row wrap">
-          <Toggle label="Monochrome" checked={s.color.monochrome} onChange={(v) => patch({ color: { monochrome: v } })} />
-          <Toggle label="Negative" checked={s.color.negative} onChange={(v) => patch({ color: { negative: v } })} />
+          <Toggle label="Monochrome" checked={s.color.monochrome} disabled={!canOperate} onChange={(v) => patch({ color: { monochrome: v } })} />
+          <Toggle label="Negative" checked={s.color.negative} disabled={!canOperate} onChange={(v) => patch({ color: { negative: v } })} />
         </div>
       </Section>
 
-      <Section title="Tone">
-        <Select
+      <Section title="Tone" summary={toneSummary} defaultOpen={false}>
+        <ChipGroup
           label="Curve"
           value={typeof s.tone.curve === 'number' ? 'gamma' : s.tone.curve}
+          disabled={!canOperate}
           options={[
             ['srgb', 'sRGB'],
             ['linear', 'Linear'],
@@ -145,53 +242,97 @@ export function Controls({ s, device, stats, patch, onWhiteBalanceOnce, onClearR
           ]}
           onChange={(v) => patch({ tone: { curve: v === 'gamma' ? 2.2 : v } })}
         />
-        {typeof s.tone.curve === 'number' && <Slider label="Gamma" value={s.tone.curve} min={0.5} max={4} onChange={(v) => patch({ tone: { curve: v } })} />}
-        <Slider label="Brightness" value={s.tone.brightness} min={-0.5} max={0.5} onChange={(v) => patch({ tone: { brightness: v } })} />
-        <Slider label="Contrast" value={s.tone.contrast} min={-1} max={1} onChange={(v) => patch({ tone: { contrast: v } })} />
-        <Slider label="Black point" value={s.tone.blackPoint} min={0} max={0.5} format={(v) => `${(v * 100).toFixed(1)}%`} onChange={(v) => patch({ tone: { blackPoint: Math.min(v, s.tone.whitePoint - 0.01) } })} />
-        <Slider label="White point" value={s.tone.whitePoint} min={0.05} max={1} format={(v) => `${(v * 100).toFixed(1)}%`} onChange={(v) => patch({ tone: { whitePoint: Math.max(v, s.tone.blackPoint + 0.01) } })} />
-        <Slider label="Black level" value={s.tone.blackLevel} min={0} max={512} step={1} onChange={(v) => patch({ tone: { blackLevel: Math.round(v) } })} hint="Sensor offset subtracted before processing (12-bit units)." />
-      </Section>
-
-      <Section title="Orientation" defaultOpen={false}>
-        <div className="row wrap">
-          <Toggle label="Flip ↔" checked={s.orientation.flipHorizontal} onChange={(v) => patch({ orientation: { flipHorizontal: v } })} />
-          <Toggle label="Flip ↕" checked={s.orientation.flipVertical} onChange={(v) => patch({ orientation: { flipVertical: v } })} />
-        </div>
-        <Segmented
-          value={s.orientation.rotation}
-          options={[
-            [0, '0°'],
-            [90, '90°'],
-            [180, '180°'],
-            [270, '270°'],
-          ]}
-          onChange={(v) => patch({ orientation: { rotation: v } })}
+        {typeof s.tone.curve === 'number' && <Slider label="Gamma" value={s.tone.curve} min={0.5} max={4} disabled={!canOperate} onChange={(v) => patch({ tone: { curve: v } })} />}
+        <Slider label="Brightness" value={s.tone.brightness} min={-0.5} max={0.5} disabled={!canOperate} onChange={(v) => patch({ tone: { brightness: v } })} />
+        <Slider label="Contrast" value={s.tone.contrast} min={-1} max={1} disabled={!canOperate} onChange={(v) => patch({ tone: { contrast: v } })} />
+        <Slider
+          label="Black point"
+          value={s.tone.blackPoint}
+          min={0}
+          max={0.5}
+          disabled={!canOperate}
+          format={(v) => `${(v * 100).toFixed(1)}%`}
+          parse={parsePercentFraction}
+          onChange={(v) => patch({ tone: { blackPoint: Math.min(v, s.tone.whitePoint - 0.01) } })}
+        />
+        <Slider
+          label="White point"
+          value={s.tone.whitePoint}
+          min={0.05}
+          max={1}
+          disabled={!canOperate}
+          format={(v) => `${(v * 100).toFixed(1)}%`}
+          parse={parsePercentFraction}
+          onChange={(v) => patch({ tone: { whitePoint: Math.max(v, s.tone.blackPoint + 0.01) } })}
+        />
+        <Slider
+          label="Black level"
+          value={s.tone.blackLevel}
+          min={0}
+          max={512}
+          step={1}
+          disabled={!canOperate}
+          hint="Sensor offset subtracted before processing (12-bit units)."
+          onChange={(v) => patch({ tone: { blackLevel: Math.round(v) } })}
         />
       </Section>
 
-      <Section title="Preview" defaultOpen={false}>
-        <Select
+      <Section title="Orientation" summary={orientSummary} defaultOpen={false}>
+        <div className="row wrap">
+          <Toggle label="Flip horizontal" checked={s.orientation.flipHorizontal} disabled={!canOperate} onChange={(v) => patch({ orientation: { flipHorizontal: v } })} />
+          <Toggle label="Flip vertical" checked={s.orientation.flipVertical} disabled={!canOperate} onChange={(v) => patch({ orientation: { flipVertical: v } })} />
+        </div>
+        <div className="chip-field">
+          <span className="field-label">Rotation</span>
+          <Segmented
+            ariaLabel="Image rotation"
+            value={s.orientation.rotation}
+            disabled={!canOperate}
+            options={[
+              [0, '0°'],
+              [90, '90°'],
+              [180, '180°'],
+              [270, '270°'],
+            ]}
+            onChange={(v) => patch({ orientation: { rotation: v } })}
+          />
+        </div>
+      </Section>
+
+      <Section title="Preview" summary={`${s.preview.maxWidth === 4912 ? 'Full' : `${s.preview.maxWidth}\u00A0px`} · ${s.preview.maxFps}\u00A0fps`} defaultOpen={false}>
+        <ChipGroup
           label="Max width"
           value={s.preview.maxWidth}
+          disabled={!canOperate}
           options={[
-            [640, '640 px'],
-            [1280, '1280 px'],
-            [1920, '1920 px'],
-            [2560, '2560 px'],
+            [640, '640\u00A0px'],
+            [1280, '1280\u00A0px'],
+            [1920, '1920\u00A0px'],
+            [2560, '2560\u00A0px'],
             [4912, 'Full'],
           ]}
           onChange={(v) => patch({ preview: { maxWidth: v } })}
         />
-        <Slider label="Quality" value={s.preview.jpegQuality} min={30} max={98} step={1} onChange={(v) => patch({ preview: { jpegQuality: Math.round(v) } })} />
-        <Slider label="Max fps" value={s.preview.maxFps} min={1} max={60} step={1} onChange={(v) => patch({ preview: { maxFps: Math.round(v) } })} />
-        <Select
+        <Slider label="Quality" value={s.preview.jpegQuality} min={30} max={98} step={1} disabled={!canOperate} onChange={(v) => patch({ preview: { jpegQuality: Math.round(v) } })} />
+        <Slider
+          label="Max fps"
+          value={s.preview.maxFps}
+          min={1}
+          max={60}
+          step={1}
+          disabled={!canOperate}
+          format={(v) => `${v.toFixed(0)}\u00A0fps`}
+          onChange={(v) => patch({ preview: { maxFps: Math.round(v) } })}
+        />
+        <ChipGroup
           label="Demosaic"
           value={s.preview.demosaic}
+          disabled={!canOperate}
+          hint="Superpixel is fastest (half resolution); Malvar-He-Cutler is sharpest."
           options={[
-            ['superpixel', 'Superpixel (fast, half-res)'],
+            ['superpixel', 'Superpixel'],
             ['bilinear', 'Bilinear'],
-            ['mhc', 'Malvar-He-Cutler (sharp)'],
+            ['mhc', 'Malvar-He-Cutler'],
           ]}
           onChange={(v) => patch({ preview: { demosaic: v } })}
         />
@@ -200,19 +341,31 @@ export function Controls({ s, device, stats, patch, onWhiteBalanceOnce, onClearR
   )
 }
 
-export function CaptureSettingsPanel({ s, storage, patch, admin }: { s: Settings; storage: StorageStatus | null; patch: (p: Patch<Settings>) => void; admin: boolean }) {
+export function CaptureSettingsPanel({
+  s,
+  storage,
+  patch,
+  admin,
+  canOperate = true,
+}: {
+  s: Settings
+  storage: StorageStatus | null
+  patch: (p: Patch<Settings>) => void
+  admin: boolean
+  canOperate?: boolean
+}) {
   const c = s.capture
   return (
     <>
       {storage?.usbDir && (
         <>
-          <Select
+          <ChipGroup
             label="Save to"
             disabled={!admin}
             value={s.storage.usb}
             options={[
               ['off', 'This device'],
-              ['whenAvailable', 'USB stick, when inserted'],
+              ['whenAvailable', 'USB when inserted'],
               ['always', 'USB stick only'],
             ]}
             onChange={(v) => patch({ storage: { usb: v } })}
@@ -221,34 +374,41 @@ export function CaptureSettingsPanel({ s, storage, patch, admin }: { s: Settings
             {storage.usbPresent
               ? 'USB stick inserted: captures and recordings go to its LoupeCam folder.'
               : s.storage.usb === 'always'
-                ? 'No USB stick: capturing and recording will fail until one is inserted.'
+                ? 'No USB stick: capturing and recording are paused until one is inserted (or choose “Save here for now”).'
                 : 'No USB stick inserted.'}
           </p>
         </>
       )}
-      <Segmented
-        value={c.format}
-        options={[
-          ['png', 'PNG'],
-          ['tiff', 'TIFF'],
-          ['jpeg', 'JPEG'],
-        ]}
-        onChange={(v) => patch({ capture: { format: v } })}
-      />
+      <div className="chip-field">
+        <span className="field-label">Format</span>
+        <Segmented
+          ariaLabel="Capture file format"
+          value={c.format}
+          disabled={!canOperate}
+          options={[
+            ['png', 'PNG'],
+            ['tiff', 'TIFF'],
+            ['jpeg', 'JPEG'],
+          ]}
+          onChange={(v) => patch({ capture: { format: v } })}
+        />
+      </div>
       {c.format === 'jpeg' ? (
-        <Slider label="Quality" value={c.jpegQuality} min={50} max={100} step={1} onChange={(v) => patch({ capture: { jpegQuality: Math.round(v) } })} />
+        <Slider label="Quality" value={c.jpegQuality} min={50} max={100} step={1} disabled={!canOperate} onChange={(v) => patch({ capture: { jpegQuality: Math.round(v) } })} />
       ) : (
-        <Toggle label="16 bits per channel" checked={c.sixteenBit} onChange={(v) => patch({ capture: { sixteenBit: v } })} />
+        <Toggle label="16 bits per channel" checked={c.sixteenBit} disabled={!canOperate} onChange={(v) => patch({ capture: { sixteenBit: v } })} />
       )}
-      <Toggle label="Full resolution (12-bit)" checked={c.fullResolution} onChange={(v) => patch({ capture: { fullResolution: v } })} />
-      <Toggle label="Also save raw sensor data (TIFF)" checked={c.saveRaw} onChange={(v) => patch({ capture: { saveRaw: v } })} />
-      <Select
+      <Toggle label="Full resolution" checked={c.fullResolution} disabled={!canOperate} onChange={(v) => patch({ capture: { fullResolution: v } })} />
+      <Toggle label="Also save raw sensor data (TIFF)" checked={c.saveRaw} disabled={!canOperate} onChange={(v) => patch({ capture: { saveRaw: v } })} />
+      <ChipGroup
         label="Demosaic"
         value={c.demosaic}
+        disabled={!canOperate}
+        hint="Malvar-He-Cutler gives the sharpest stills; Superpixel is half resolution."
         options={[
-          ['mhc', 'Malvar-He-Cutler (best)'],
+          ['mhc', 'Malvar-He-Cutler'],
           ['bilinear', 'Bilinear'],
-          ['superpixel', 'Superpixel (half-res)'],
+          ['superpixel', 'Superpixel'],
         ]}
         onChange={(v) => patch({ capture: { demosaic: v } })}
       />
