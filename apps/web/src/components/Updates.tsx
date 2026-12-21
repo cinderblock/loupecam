@@ -56,7 +56,7 @@ export function UpdatesPanel({ u, s, patch, admin }: { u: UpdateStatus | null; s
       {u.enabled ? (
         <>
           {!admin && <p className="hint">Update settings need the admin password (Access &amp; security).</p>}
-          <Toggle disabled={!admin} label="Install updates automatically" checked={s.updates.autoInstall} onChange={(v) => patch({ updates: { autoInstall: v } })} title="Off: you are notified and choose when to update" />
+          <Toggle disabled={!admin} label="Install updates automatically" checked={s.updates.autoInstall} onChange={(v) => patch({ updates: { autoInstall: v } })} hint="When off, you are notified and choose when to update." />
           <Select
             disabled={!admin}
             label="Check every"

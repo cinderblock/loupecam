@@ -33,7 +33,7 @@ export function Controls({ s, device, stats, patch, onWhiteBalanceOnce, onClearR
         <Slider label="Gain" value={s.gain} min={1} max={maxGain} log disabled={s.autoExposure} format={(v) => `${v.toFixed(2)}×`} onChange={(v) => patch({ gain: v })} />
         {s.autoExposure && (
           <>
-            <Slider label="Target" value={s.aeTarget} min={0.02} max={0.6} log format={(v) => `${(v * 100).toFixed(0)}%`} onChange={(v) => patch({ aeTarget: v })} title="Mean brightness auto exposure aims for (linear; 18% = mid grey)" />
+            <Slider label="Target" value={s.aeTarget} min={0.02} max={0.6} log format={(v) => `${(v * 100).toFixed(0)}%`} onChange={(v) => patch({ aeTarget: v })} hint="Mean brightness auto exposure aims for (linear; 18% = mid grey)." />
             <Slider label="Max time" value={s.aeMaxExposureUs} min={1000} max={2_000_000} log format={formatExposure} onChange={(v) => patch({ aeMaxExposureUs: Math.round(v) })} />
             <Slider label="Max gain" value={s.aeMaxGain} min={1} max={maxGain} log format={(v) => `${v.toFixed(1)}×`} onChange={(v) => patch({ aeMaxGain: v })} />
           </>
@@ -150,7 +150,7 @@ export function Controls({ s, device, stats, patch, onWhiteBalanceOnce, onClearR
         <Slider label="Contrast" value={s.tone.contrast} min={-1} max={1} onChange={(v) => patch({ tone: { contrast: v } })} />
         <Slider label="Black point" value={s.tone.blackPoint} min={0} max={0.5} format={(v) => `${(v * 100).toFixed(1)}%`} onChange={(v) => patch({ tone: { blackPoint: Math.min(v, s.tone.whitePoint - 0.01) } })} />
         <Slider label="White point" value={s.tone.whitePoint} min={0.05} max={1} format={(v) => `${(v * 100).toFixed(1)}%`} onChange={(v) => patch({ tone: { whitePoint: Math.max(v, s.tone.blackPoint + 0.01) } })} />
-        <Slider label="Black level" value={s.tone.blackLevel} min={0} max={512} step={1} onChange={(v) => patch({ tone: { blackLevel: Math.round(v) } })} title="Sensor offset subtracted before processing (12-bit units)" />
+        <Slider label="Black level" value={s.tone.blackLevel} min={0} max={512} step={1} onChange={(v) => patch({ tone: { blackLevel: Math.round(v) } })} hint="Sensor offset subtracted before processing (12-bit units)." />
       </Section>
 
       <Section title="Orientation" defaultOpen={false}>

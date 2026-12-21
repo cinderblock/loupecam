@@ -28,7 +28,7 @@ export function Gallery({ version, canDelete }: { version: number | string; canD
           {canDelete && (
           <ConfirmButton
             className="icon"
-            title="Delete"
+            ariaLabel={`Delete ${c.name}`}
             question="Delete?"
             yes="Delete"
             onConfirm={async () => {

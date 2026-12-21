@@ -260,7 +260,7 @@ function Keys({ flash }: { flash: (m: string) => void }) {
             </span>
             <ConfirmButton
               className="icon"
-              title="Revoke"
+              ariaLabel={`Revoke key ${k.name}`}
               question="Revoke? Clients using it lose access."
               yes="Revoke"
               onConfirm={async () => {
