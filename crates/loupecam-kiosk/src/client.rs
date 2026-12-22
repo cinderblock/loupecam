@@ -97,7 +97,7 @@ pub struct RecordStatus {
     pub active: Option<Recording>,
     pub last: Option<Recording>,
     pub error: Option<String>,
-    pub encoders: Vec<String>,
+    pub encoder_missing: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]

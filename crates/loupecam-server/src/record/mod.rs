@@ -55,8 +55,10 @@ pub struct RecordStatus {
     pub last: Option<Recording>,
     /// Why the last recording failed or stopped early.
     pub error: Option<String>,
-    /// H.264 encoders this build can use, in order of preference.
+    /// H.264 encoders this machine has, in order of preference.
     pub encoders: Vec<&'static str>,
+    /// Why `encoders` is empty, as a sentence to show the user.
+    pub encoder_missing: Option<String>,
 }
 
 enum Slot {
@@ -74,8 +76,23 @@ pub struct Recorder {
 
 impl Recorder {
     pub fn new(service: Arc<Service>, storage: Arc<Storage>) -> Arc<Self> {
-        let status = RecordStatus { encoders: encoder::backends(), ..Default::default() };
+        let found = encoder::detect();
+        if let Some(why) = &found.missing {
+            tracing::warn!("{why}");
+        }
+        let status = RecordStatus { encoders: found.encoders, encoder_missing: found.missing, ..Default::default() };
         Arc::new(Recorder { status: watch::Sender::new(status), service, storage, running: Mutex::new(Slot::Idle) })
+    }
+
+    /// Look for encoders again: a driver can load after the server starts.
+    pub async fn refresh_encoders(&self) {
+        let Ok(found) = tokio::task::spawn_blocking(encoder::detect).await else { return };
+        self.status.send_if_modified(|s| {
+            let changed = s.encoders != found.encoders || s.encoder_missing != found.missing;
+            s.encoders = found.encoders;
+            s.encoder_missing = found.missing;
+            changed
+        });
     }
 
     /// Start recording with the current `record` settings, into `location` if given
@@ -168,7 +185,11 @@ impl Recorder {
         let enc = match enc {
             Ok(e) => Some(e),
             Err(_) if rs.mode == RecordMode::Timelapse && rs.timelapse_stills => None,
-            Err(e) => return fail(format!("{e:#}")).await,
+            Err(e) => {
+                self.refresh_encoders().await;
+                let missing = self.status.borrow().encoder_missing.clone();
+                return fail(missing.unwrap_or_else(|| format!("{e:#}"))).await;
+            }
         };
         let now = jiff::Zoned::now();
         let (name, writer) = match &enc {

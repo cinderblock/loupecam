@@ -535,6 +535,7 @@ async fn storage_get(State(s): State<AppState>) -> Json<serde_json::Value> {
 }
 
 async fn record_get(State(s): State<AppState>) -> Json<serde_json::Value> {
+    s.recorder.refresh_encoders().await;
     let current = s.service.shared.state.borrow().settings.record.clone();
     let presets: serde_json::Map<_, _> = crate::settings::RecordPreset::ALL
         .iter()

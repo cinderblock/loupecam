@@ -33,6 +33,7 @@ const fn iowr<T>(nr: u32) -> u32 {
 }
 
 const VIDIOC_QUERYCAP: u32 = ior::<Capability>(0);
+const VIDIOC_ENUM_FMT: u32 = iowr::<FmtDesc>(2);
 const VIDIOC_S_FMT: u32 = iowr::<Format>(5);
 const VIDIOC_REQBUFS: u32 = iowr::<RequestBuffers>(8);
 const VIDIOC_QUERYBUF: u32 = iowr::<Buffer>(9);
@@ -225,6 +226,17 @@ struct Control {
 }
 
 #[repr(C)]
+struct FmtDesc {
+    index: u32,
+    type_: u32,
+    flags: u32,
+    description: [u8; 32],
+    pixelformat: u32,
+    mbus_code: u32,
+    reserved: [u32; 3],
+}
+
+#[repr(C)]
 struct EncoderCmd {
     cmd: u32,
     flags: u32,
@@ -243,6 +255,7 @@ const _: () = {
     assert!(size_of::<StreamParm>() == 204);
     assert!(size_of::<Control>() == 8);
     assert!(size_of::<EncoderCmd>() == 40);
+    assert!(size_of::<FmtDesc>() == 64);
     assert!(VIDIOC_QBUF == 0xc058_560f);
     assert!(VIDIOC_S_FMT == 0xc0d0_5605);
 };
@@ -303,6 +316,47 @@ impl Drop for Mapping {
 
 // ---- Encoder ----
 
+/// Whether this machine has a hardware H.264 encoder.
+pub enum Probe {
+    Found,
+    /// `denied`: the first device that couldn't be opened for lack of permission.
+    Missing { denied: Option<PathBuf> },
+}
+
+/// Look for an H.264 encoder without configuring anything.
+pub fn probe() -> Probe {
+    let mut denied = None;
+    for path in candidates() {
+        match OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&path) {
+            Ok(fd) if encodes_h264(&fd) => return Probe::Found,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && denied.is_none() => denied = Some(path),
+            _ => {}
+        }
+    }
+    Probe::Missing { denied }
+}
+
+/// A multi-planar memory-to-memory device?
+fn is_m2m(fd: &File) -> std::io::Result<bool> {
+    let mut cap: Capability = zeroed();
+    ioctl(fd, VIDIOC_QUERYCAP, &mut cap)?;
+    let caps = if cap.capabilities & CAP_DEVICE_CAPS != 0 { cap.device_caps } else { cap.capabilities };
+    Ok(caps & CAP_VIDEO_M2M_MPLANE != 0)
+}
+
+/// Does the device produce H.264? (A decoder takes it instead.)
+fn encodes_h264(fd: &File) -> bool {
+    if !is_m2m(fd).unwrap_or(false) {
+        return false;
+    }
+    (0..64)
+        .map_while(|index| {
+            let mut d = FmtDesc { index, type_: BUF_TYPE_CAPTURE_MPLANE, ..zeroed() };
+            ioctl(fd, VIDIOC_ENUM_FMT, &mut d).ok().map(|()| d.pixelformat)
+        })
+        .any(|f| f == PIX_H264)
+}
+
 pub struct M2mEncoder {
     fd: File,
     width: u32,
@@ -339,10 +393,7 @@ impl M2mEncoder {
 
     fn open_device(path: &Path, cfg: &EncoderConfig) -> anyhow::Result<M2mEncoder> {
         let fd = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(path)?;
-        let mut cap: Capability = zeroed();
-        ioctl(&fd, VIDIOC_QUERYCAP, &mut cap)?;
-        let caps = if cap.capabilities & CAP_DEVICE_CAPS != 0 { cap.device_caps } else { cap.capabilities };
-        if caps & CAP_VIDEO_M2M_MPLANE == 0 {
+        if !is_m2m(&fd)? {
             bail!("not a multi-planar memory-to-memory device");
         }
         // Raw frames in.

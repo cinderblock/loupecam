@@ -1136,6 +1136,9 @@ button.record {
   background: var(--danger);
   flex-shrink: 0;
 }
+button.record.unavailable {
+  opacity: 0.55;
+}
 button.record.active {
   background: var(--danger-bg);
   border-color: var(--danger);

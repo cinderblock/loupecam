@@ -90,6 +90,8 @@ export interface RecordStatus {
   last: Recording | null
   error: string | null
   encoders: string[]
+  /** Why there's no encoder, as a sentence to show. */
+  encoderMissing: string | null
 }
 
 export interface CalibrationSettings {

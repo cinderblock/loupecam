@@ -32,14 +32,51 @@ pub trait VideoEncoder: Send {
     fn finish(&mut self) -> anyhow::Result<Vec<Encoded>>;
 }
 
-/// Names of the encoders this build can try, in order of preference.
-pub fn backends() -> Vec<&'static str> {
-    vec![
-        #[cfg(target_os = "linux")]
-        super::v4l2::NAME,
-        #[cfg(feature = "openh264")]
-        "openh264",
-    ]
+/// The encoders this machine has, and what to tell the user when there are none.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Available {
+    /// Backend names, in order of preference.
+    pub encoders: Vec<&'static str>,
+    /// Why there's no encoder, as a sentence to show. `None` when there is one.
+    pub missing: Option<String>,
+}
+
+/// Look for usable encoders. Hardware is probed, not assumed, so this opens devices.
+pub fn detect() -> Available {
+    #[allow(unused_mut)]
+    let mut encoders = Vec::new();
+    #[cfg(target_os = "linux")]
+    let denied = match super::v4l2::probe() {
+        super::v4l2::Probe::Found => {
+            encoders.push(super::v4l2::NAME);
+            None
+        }
+        super::v4l2::Probe::Missing { denied } => denied,
+    };
+    #[cfg(not(target_os = "linux"))]
+    let denied = None;
+    #[cfg(feature = "openh264")]
+    encoders.push("openh264");
+    let missing = encoders.is_empty().then(|| missing_reason(board_model().as_deref(), denied));
+    Available { encoders, missing }
+}
+
+/// The board's name from the device tree (Raspberry Pi and other ARM boards).
+fn board_model() -> Option<String> {
+    let model = std::fs::read_to_string("/proc/device-tree/model").ok()?;
+    Some(model.trim_end_matches('\0').to_string())
+}
+
+/// `denied`: a video device that couldn't be opened, so may be an encoder.
+fn missing_reason(board: Option<&str>, denied: Option<std::path::PathBuf>) -> String {
+    // "Raspberry Pi 5 Model B", "Raspberry Pi 500", "Raspberry Pi Compute Module 5".
+    if board.is_some_and(|b| b.contains("Raspberry Pi 5") || b.contains("Raspberry Pi Compute Module 5")) {
+        return "Video recording isn't available: the Raspberry Pi 5 has no hardware encoder.".into();
+    }
+    match denied {
+        Some(d) => format!("Video recording isn't available: no encoder found, and no permission to open {}.", d.display()),
+        None => "Video recording isn't available: this server has no supported video encoder.".into(),
+    }
 }
 
 /// Open the first encoder that works for `cfg`.
@@ -60,6 +97,22 @@ pub fn open(cfg: &EncoderConfig) -> anyhow::Result<Box<dyn VideoEncoder>> {
         anyhow::bail!("no H.264 encoder in this build");
     }
     anyhow::bail!("no usable H.264 encoder ({})", errors.join("; "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::missing_reason;
+
+    #[test]
+    fn missing_reason_names_the_cause() {
+        for b in ["Raspberry Pi 5 Model B Rev 1.0", "Raspberry Pi 500 Rev 1.0", "Raspberry Pi Compute Module 5 Rev 1.0"] {
+            assert!(missing_reason(Some(b), Some("/dev/video19".into())).contains("Raspberry Pi 5 has no hardware"), "{b}");
+        }
+        let pi4 = Some("Raspberry Pi 4 Model B Rev 1.5");
+        assert!(missing_reason(pi4, Some("/dev/video11".into())).contains("no permission to open /dev/video11"));
+        assert!(missing_reason(pi4, None).contains("no supported video encoder"));
+        assert!(missing_reason(None, None).contains("no supported video encoder"));
+    }
 }
 
 #[cfg(feature = "openh264")]

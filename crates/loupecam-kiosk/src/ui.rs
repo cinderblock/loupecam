@@ -761,7 +761,7 @@ impl App {
             self.button(pm, b, label, a, on, true);
         }
         y += 56.0;
-        if let Some(e) = self.record.encoders.is_empty().then_some("This server has no H.264 encoder: only timelapse stills can be recorded.") {
+        if let Some(e) = &self.record.encoder_missing {
             self.fonts.draw_fit(pm, e, x, y + 10.0, 13.0, false, gfx::muted(), Align::Left, w);
         }
     }

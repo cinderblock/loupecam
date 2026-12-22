@@ -27,6 +27,10 @@ function sizeOptions(r: RecordSettings): [string, string][] {
   return sizes.map(([w, h]) => [`${w}x${h}`, `${w}×${h}`])
 }
 
+/** Why video can't be recorded, and what still works. */
+const noEncoderText = (why: string) =>
+  `${why} To save a timelapse as images, choose Timelapse in Recording and turn on “Also save each frame as a still.”`
+
 /** The toolbar's record / stop button, with the elapsed time while recording. */
 export function RecordButton({
   status,
@@ -45,10 +49,11 @@ export function RecordButton({
 }) {
   const [busy, setBusy] = useState(false)
   const active = status?.active
-  const noEncoder = !!status && status.encoders.length === 0
-  const encoderBlocks = noEncoder && (mode === 'video' || !timelapseStills)
+  // Still pressable when there's no encoder, so pressing it can say why.
+  const blocked = !active && (mode === 'video' || !timelapseStills) ? (status?.encoderMissing ?? null) : null
 
   const toggle = async () => {
+    if (blocked) return onError(noEncoderText(blocked))
     setBusy(true)
     try {
       if (active) await api.stopRecording()
@@ -61,13 +66,13 @@ export function RecordButton({
   }
   return (
     <Button
-      className={active ? 'ra-btn record active' : 'ra-btn record'}
-      isDisabled={busy || ((disabled || encoderBlocks) && !active)}
+      className={active ? 'ra-btn record active' : blocked ? 'ra-btn record unavailable' : 'ra-btn record'}
+      isDisabled={busy || (disabled && !active)}
       aria-label={
         active
           ? `Stop recording (${formatDuration(active.seconds)} elapsed)`
-          : encoderBlocks
-            ? 'Recording unavailable: this server has no H.264 encoder. Enable timelapse stills under Recording.'
+          : blocked
+            ? 'Record (unavailable: no video encoder)'
             : 'Start recording'
       }
       onPress={toggle}
@@ -100,10 +105,10 @@ export function RecordPanel({
   // Editing a knob makes the settings custom.
   const set = (p: Partial<RecordSettings>) => patch({ record: { ...p, preset: 'custom' } })
   const recording = !!status?.active
-  const noEncoder = !!status && status.encoders.length === 0
   const resolutions = device?.resolutions ?? []
   return (
     <>
+      {status?.encoderMissing && <p className="hint warn">{noEncoderText(status.encoderMissing)}</p>}
       <Segmented
         ariaLabel="Recording preset"
         value={r.preset}
@@ -191,11 +196,6 @@ export function RecordPanel({
         onChange={(v) => set({ bitrateKbps: Math.round(v) })}
       />
       {recording && <p className="hint">Changes apply to the next recording.</p>}
-      {noEncoder && (
-        <p className="hint warn">
-          This server has no H.264 encoder, so video recording isn't available. Switch to Timelapse and enable “Also save each frame as a still” to capture sequences.
-        </p>
-      )}
       {status?.error && <p className="hint warn">Last recording failed: {status.error}</p>}
       {status?.last && !status.active && (
         <p className="hint record-last">
