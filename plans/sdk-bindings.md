@@ -90,12 +90,12 @@ The bindings shouldn't each reinvent this, so it goes in the library crates:
 ### Publishing auth (CI)
 
 - **crates.io:** trusted publishing (OIDC, `rust-lang/crates-io-auth-action`). A new
-  crate can't be created over OIDC, so the first release uses a `CARGO_REGISTRY_TOKEN`
-  secret. Delete the secret after that and add the trusted publisher on crates.io.
+  crate can't be created over OIDC, so each name is claimed first with a
+  `0.0.0` placeholder published by hand. No token goes into GitHub.
 - **PyPI:** trusted publishing with a "pending publisher" works for a new project, so
   it needs no secret.
 - **npm:** `npm publish --provenance`. npm's trusted publishing needs the package to
-  exist, so the first release needs an `NPM_TOKEN` secret. That includes the platform
+  exist, so each name is claimed with a `0.0.0` placeholder. That includes the platform
   packages, each one its own npm package.
 - Each registry is gated on a repository variable (`PUBLISH_CRATES`, `PUBLISH_PYPI`,
   `PUBLISH_NPM` = `true`), like the code-signing hooks. A release works before the
@@ -190,18 +190,24 @@ The bindings shouldn't each reinvent this, so it goes in the library crates:
   - the npm flow (`create-npm-dirs` → `artifacts` → `pre-publish --dry-run` →
     `npm pack --dry-run`) produces the right package contents
 - [x] CI on all OSes: green after the C API fix.
-- [ ] First publish to each registry (needs the user's accounts and a release tag).
+- [x] Decided 2026-12-22: publish to all three registries.
+- [ ] PyPI: pending publisher, then `PUBLISH_PYPI`  ← current
+- [ ] crates.io: claim 3 names, trusted publishers, then `PUBLISH_CRATES`
+- [ ] npm: claim 7 names, trusted publishers (expire after 2 days without a publish,
+      so do this last), then `PUBLISH_NPM`
+- [ ] Tag v0.3.2; check all three registries and the README install commands.
 
 ## Open questions for the user
 
 1. Registry accounts. `docs/releasing.md` → "Package registries" lists the steps:
-   - crates.io: a token secret for the first publish, then trusted publishing
+   - crates.io: claim the names with `0.0.0`, then trusted publishing
    - PyPI: a pending publisher, with no secret
-   - npm: a token secret for the first publish, then trusted publishing
+   - npm: claim the names with `0.0.0`, then trusted publishing
    Then set the `PUBLISH_*` variables and tag a release.
 
 ## Things not to do
 
-- Don't publish from this machine (the user wants CI only).
+- Don't publish from this machine (the user wants CI only), except the `0.0.0`
+  placeholders that claim new names.
 - Don't push tags or trigger a release without asking.
 - Don't type registry tokens anywhere. The user adds secrets themselves.

@@ -42,7 +42,8 @@
     "test": "node --test \"test/*.test.mjs\"",
     "typecheck": "tsc --noEmit -p test",
     "artifacts": "napi artifacts",
-    "version": "napi version"
+    "version": "napi version",
+    "prepublishOnly": "node -e \"if (!process.env.CI) throw new Error('Publish from the Release workflow, not from a workstation')\""
   },
   "devDependencies": {
     "@napi-rs/cli": "^3.4.0",

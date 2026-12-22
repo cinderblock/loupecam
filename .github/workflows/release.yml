@@ -23,13 +23,12 @@ name: Release
 # Package registries, once the GitHub release is live, each gated on a repository
 # variable so a release works before (or without) the registry accounts:
 #   - crates.io (PUBLISH_CRATES=true): loupecam-protocol, loupecam, loupecam-isp. Trusted
-#     publishing (OIDC); a new crate can't be created that way, so the first release
-#     needs the secret CARGO_REGISTRY_TOKEN (delete it afterwards).
+#     publishing (OIDC); each crate must already exist (a 0.0.0 placeholder).
 #   - PyPI (PUBLISH_PYPI=true): the `loupecam` wheels and sdist, by trusted publishing
 #     (a "pending publisher" works for the first release). Environment `pypi`.
 #   - npm (PUBLISH_NPM=true): `loupecam` and its per-platform addon packages, with
-#     provenance. Trusted publishing once the packages exist; the first release needs
-#     the secret NPM_TOKEN.
+#     provenance. Trusted publishing; each package must already exist (a 0.0.0
+#     placeholder).
 # Every registry step skips versions already published, so re-running is safe.
 # docs/releasing.md has the account setup.
 
@@ -476,21 +475,17 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    env:
-      HAS_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
       - run: bash .github/scripts/set-version.sh
-      # Trusted publishing, unless a token is set (needed to create the crates).
       - uses: rust-lang/crates-io-auth-action@v1
         id: auth
-        if: env.HAS_TOKEN != 'true'
       - run: bash .github/scripts/publish-crates.sh
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN || steps.auth.outputs.token }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
 
   pypi:
     needs: [prepare, publish, wheels, sdist]
@@ -551,8 +546,6 @@ jobs:
           cat package.json
       - name: Publish
         env:
-          # Only for the first release; afterwards trusted publishing (OIDC) is used.
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: |
           tag=$([ "$PRERELEASE" = true ] && echo next || echo latest)
