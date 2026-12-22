@@ -191,8 +191,8 @@ The bindings shouldn't each reinvent this, so it goes in the library crates:
     `npm pack --dry-run`) produces the right package contents
 - [x] CI on all OSes: green after the C API fix.
 - [x] Decided 2026-12-22: publish to all three registries.
-- [ ] PyPI: pending publisher, then `PUBLISH_PYPI`  ← current
-- [ ] crates.io: claim 3 names, trusted publishers, then `PUBLISH_CRATES`
+- [x] PyPI: pending publisher added and `PUBLISH_PYPI` set (2026-12-22)
+- [ ] crates.io: claim 3 names, trusted publishers, then `PUBLISH_CRATES`  ← current
 - [ ] npm: claim 7 names, trusted publishers (expire after 2 days without a publish,
       so do this last), then `PUBLISH_NPM`
 - [ ] Tag v0.3.2; check all three registries and the README install commands.
