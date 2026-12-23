@@ -42,7 +42,7 @@ Publishing happens from CI on release tags, never from a dev machine.
 | --- | --- | --- |
 | crates.io | `loupecam-protocol`, `loupecam`, `loupecam-isp` | The library crates. The server, CLI, kiosk, updater and desktop app are `publish = false`. |
 | PyPI | `loupecam` | abi3 wheels (CPython 3.9+), built with maturin. |
-| npm | `loupecam` (+ napi-rs per-platform packages `loupecam-<platform>`) | The napi-rs addon with TypeScript types. |
+| npm | `loupecam` (+ napi-rs per-platform packages `@loupecam/binding-<platform>`; npm rejected `loupecam-win32-x64-msvc` with "Package name triggered spam detection") | The napi-rs addon with TypeScript types. |
 | GitHub release | `loupecam-capi-<target>.zip` | Shared library, import library and `loupecam.h`. |
 
 ### Shared Rust layer

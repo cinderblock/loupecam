@@ -539,10 +539,13 @@ jobs:
       - name: Assemble the packages
         run: |
           npm version "$VERSION" --no-git-tag-version --allow-same-version
+          # The committed loader has the version it was generated with.
+          sed -i -E "s/(bindingPackageVersion !== ')[^']+/\1$VERSION/; s/(mismatch, expected )[^ ]+/\1$VERSION/" native.js
+          grep -q "bindingPackageVersion !== '$VERSION'" native.js
           bunx napi create-npm-dirs
           bunx napi artifacts -d artifacts
           # optionalDependencies on the platform packages, which are published below.
-          bunx napi pre-publish -t npm --skip-optional-publish
+          bunx napi pre-publish -t npm --skip-optional-publish --no-gh-release
           cat package.json
       - name: Publish
         env:

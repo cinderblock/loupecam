@@ -44,7 +44,7 @@ Once the GitHub release is live, the workflow publishes the libraries:
 | --- | --- | --- | --- |
 | crates.io | `loupecam-protocol`, `loupecam`, `loupecam-isp` | variable `PUBLISH_CRATES=true` | Trusted publishing |
 | PyPI | `loupecam` (abi3 wheels for 8 targets, and the sdist) | variable `PUBLISH_PYPI=true` | Trusted publishing (environment `pypi`) |
-| npm | `loupecam` and `loupecam-<platform>` (6 addon packages) | variable `PUBLISH_NPM=true` | Trusted publishing |
+| npm | `loupecam` and `@loupecam/binding-<platform>` (6 addon packages) | variable `PUBLISH_NPM=true` | Trusted publishing |
 
 The C API is a release asset rather than a registry package:
 `loupecam-c-<target>.zip`, for 6 targets.
@@ -81,7 +81,9 @@ The first release creates the project. No secret is involved, before or after.
 
 **npm**
 
-1. Claim `loupecam` and the six `loupecam-<platform>` names with `0.0.0` placeholders.
+1. Claim `loupecam` and the six `@loupecam/binding-<platform>` names with `0.0.0`
+   placeholders. The platform packages are in the `loupecam` organization because npm's
+   spam filter rejects unscoped names like `loupecam-win32-x64-msvc`.
 2. For each package: Settings → Trusted Publisher → GitHub Actions,
    `cinderblock/loupecam`, `release.yml`, no environment, *Allow npm publish* checked.
    npm drops the configuration if nothing is published within 2 days.
