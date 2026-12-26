@@ -49,13 +49,13 @@ Once the GitHub release is live, the workflow publishes the libraries:
 The C API is a release asset rather than a registry package:
 `loupecam-c-<target>.zip`, for 6 targets.
 
-Each registry is off until its variable is set, so releases work without the accounts.
+All three have been on since 0.3.2. Unset a registry's variable to skip it.
 Every step skips a version that's already published, so a re-run (*Run workflow* with
 the tag) finishes a release that failed part-way. Pre-release tags publish too: npm
 gets them under the `next` dist-tag, and crates.io and PyPI treat them as
 pre-releases.
 
-### One-time setup
+### One-time setup (done for the current packages)
 
 Trusted publishing ties each registry to this repository's `release.yml`, so no
 registry token is ever stored in GitHub. crates.io and npm can only set that up for a

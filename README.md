@@ -433,7 +433,7 @@ the API to a running `loupecam serve` (override with `LOUPECAM_SERVER=http://hos
 
 Push a tag: `git tag -a v1.2.3 -m "LoupeCam 1.2.3" && git push origin v1.2.3`. The
 version comes from the tag. The workflow also publishes the libraries to crates.io,
-PyPI and npm, once each registry is set up. [docs/releasing.md](docs/releasing.md)
+PyPI, and npm. [docs/releasing.md](docs/releasing.md)
 describes the registry setup and the signing: update signatures, checksums,
 provenance, and Windows/macOS code signing once certificates are configured.
 

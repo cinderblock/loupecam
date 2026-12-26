@@ -127,19 +127,21 @@ The bindings shouldn't each reinvent this, so it goes in the library crates:
    - Node addons for 6 targets
    - registry publishing after the GitHub release, gated on `PUBLISH_CRATES` /
      `PUBLISH_PYPI` / `PUBLISH_NPM`, and idempotent
-   actionlint is clean. **Not run yet.**
+   First full run: v0.3.2.
 9. [x] Docs (`09b3bbd`): the README library section and layout;
    `docs/releasing.md` covers the registries and the one-time setup.
-10. [ ] **(current) Hand over**: pushed 2026-10-17 with the user's OK. The first CI
+10. [x] **Hand over**: pushed 2026-10-17 with the user's OK. The first CI
     run failed the C API on every OS and the header test on Windows; fixed in the next
-    commit (see Findings), and CI is green. Left for the user: the registry setup in
-    `docs/releasing.md`, then a release tag (the release jobs haven't run yet).
+    commit (see Findings), and CI is green. Registries set up and v0.3.2 published to all three on 2026-12-26.
 
 ## Findings / gotchas
 
 - crates.io rejects OIDC publishes that would create a new crate (403). The first
   version needs a token.
-- npm trusted publishing can only be configured on an existing package.
+- npm trusted publishing can only be configured on an existing package. Approval links
+  expire after 5 minutes. Publishing offers a "skip 2FA for 5 minutes" box, but adding a
+  trusted publisher needs one approval per package.
+- After a release, npm can serve the previous version for a few minutes.
 - PyO3 0.30 + rust-numpy 0.30 work with `abi3-py310`, so one wheel per platform.
 - `uv venv` picked a 32-bit CPython 3.13 on this machine and maturin refused it
   ("platform win32 i686"). Pass `--python` the x64 3.12 explicitly.
@@ -193,17 +195,12 @@ The bindings shouldn't each reinvent this, so it goes in the library crates:
 - [x] Decided 2026-12-22: publish to all three registries.
 - [x] PyPI: pending publisher added and `PUBLISH_PYPI` set (2026-12-22)
 - [x] crates.io: 3 names claimed, trusted publishers added, `PUBLISH_CRATES` set (2026-12-22)
-- [ ] npm (← current): 7 names claimed 2026-12-25; still to do: trusted publishers (expire after 2 days without a publish,
-      so do this last), then `PUBLISH_NPM`
-- [ ] Tag v0.3.2; check all three registries and the README install commands.
+- [x] npm: 7 names claimed, trusted publishers added, `PUBLISH_NPM` set (2026-12-25)
+- [x] v0.3.2 (run 51917964917): installed from PyPI, npm, and crates.io on Windows; Python and Node also ran the simulator.
 
 ## Open questions for the user
 
-1. Registry accounts. `docs/releasing.md` → "Package registries" lists the steps:
-   - crates.io: claim the names with `0.0.0`, then trusted publishing
-   - PyPI: a pending publisher, with no secret
-   - npm: claim the names with `0.0.0`, then trusted publishing
-   Then set the `PUBLISH_*` variables and tag a release.
+None.
 
 ## Things not to do
 
