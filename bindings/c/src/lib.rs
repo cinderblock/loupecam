@@ -616,7 +616,7 @@ pub unsafe extern "C" fn loupecam_camera_resolution(camera: *const LoupecamCamer
 pub unsafe extern "C" fn loupecam_camera_start(camera: *mut LoupecamCamera, options: *const LoupecamStartOptions, stream: *mut *mut LoupecamStream) -> LoupecamStatus {
     guard(|| {
         let (camera, stream) = (unsafe { arg(camera, "camera") }?, unsafe { out(stream, "stream") }?);
-        let o = unsafe { options.as_ref() }.copied().unwrap_or_else(|| loupecam_start_options_default());
+        let o = unsafe { options.as_ref() }.copied().unwrap_or_else(loupecam_start_options_default);
         let mode = match o.pixel_mode {
             0 => loupecam::PixelMode::Raw8,
             1 => loupecam::PixelMode::Raw12,
