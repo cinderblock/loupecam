@@ -2,11 +2,12 @@
 
 A native driver for AmScope (ToupTek OEM) USB3 microscope cameras.
 
-It talks to the camera directly over USB with [`nusb`](https://crates.io/crates/nusb),
-so it needs no vendor SDK and no kernel driver:
+It implements the camera's USB protocol in Rust using
+[`nusb`](https://crates.io/crates/nusb), so you don't need the closed-source vendor SDK.
+There's no separate driver to install either:
 
-- **Windows:** the camera binds to the built-in WinUSB driver.
-- **Linux:** it needs only a udev rule granting access
+- **Windows:** the built-in WinUSB driver is used automatically.
+- **Linux:** non-root access needs only a small permissions file, a udev rule
   ([`99-loupecam.rules`](https://github.com/cinderblock/loupecam/blob/master/packaging/linux/99-loupecam.rules)).
 - **macOS:** no setup needed.
 

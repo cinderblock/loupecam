@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "loupecam"
-description = "Driver for AmScope / ToupTek USB3 microscope cameras: no vendor SDK, no kernel driver"
+description = "Open-source driver for AmScope / ToupTek USB3 microscope cameras. No vendor SDK or separate driver install needed."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT OR Apache-2.0"

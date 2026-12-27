@@ -1,8 +1,9 @@
 //! Native driver for AmScope (ToupTek OEM) USB3 microscope cameras.
 //!
-//! Talks to the camera directly over USB with [`nusb`]. No vendor SDK and no kernel
-//! driver are needed: on Windows the camera binds to the built-in WinUSB driver, and
-//! on Linux it needs only a udev rule granting access.
+//! Implements the camera's USB protocol in Rust using [`nusb`], so you don't need the
+//! closed-source vendor SDK. There's no separate driver to install either: macOS needs no
+//! setup, Windows automatically uses its built-in WinUSB driver, and Linux needs only a
+//! small permissions file (a udev rule) for non-root access.
 //!
 //! ```no_run
 //! use loupecam::{Camera, PixelMode, StreamConfig};

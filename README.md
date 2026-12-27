@@ -1,8 +1,10 @@
 # LoupeCam
 
-An open, cross-platform driver and app for AmScope / ToupTek USB3 microscope
-cameras. It needs **no vendor SDK and no driver installation**: it talks to the camera
-directly over USB, so it runs anywhere Rust and USB do, including ARM Linux boards.
+An open-source driver and app for AmScope / ToupTek USB3 microscope cameras on Windows,
+macOS, and Linux (including ARM boards). It implements the camera's USB protocol itself,
+so you **don't need the closed-source vendor SDK**. There's **no separate driver to
+install** either: macOS needs no setup, Windows automatically uses its built-in WinUSB
+driver, and Linux needs only a small permissions file (a udev rule) for non-root access.
 
 - **Libraries**: open the camera, stream raw frames, control every setting, and
   develop images. The Rust crates are on crates.io, and there are packages for Python

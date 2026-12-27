@@ -1,6 +1,7 @@
 """Driver for AmScope / ToupTek USB3 microscope cameras.
 
-It talks to the camera directly over USB: no vendor SDK and no kernel driver.
+It implements the camera's USB protocol itself, so you don't need the closed-source
+vendor SDK. There's no separate driver to install either.
 
     import loupecam
 

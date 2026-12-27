@@ -1,7 +1,7 @@
 {
   "name": "loupecam",
   "version": "0.1.2",
-  "description": "Driver for AmScope / ToupTek USB3 microscope cameras: no vendor SDK, no kernel driver",
+  "description": "Open-source driver for AmScope / ToupTek USB3 microscope cameras. No vendor SDK or separate driver install needed.",
   "keywords": ["microscope", "camera", "amscope", "touptek", "usb", "bayer", "napi-rs"],
   "license": "MIT OR Apache-2.0",
   "author": "Cameron Tacklind",

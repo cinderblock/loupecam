@@ -1,10 +1,13 @@
 # LoupeCam C API
 
-A C interface to [LoupeCam](https://github.com/cinderblock/loupecam), the open driver
+A C interface to [LoupeCam](https://github.com/cinderblock/loupecam), an open-source driver
 for AmScope / ToupTek USB3 microscope cameras. Anything that can call C can use it:
-C and C++, C# (P/Invoke), Go (cgo), Julia, MATLAB, LabVIEW, Zig and others. Like the
-rest of LoupeCam, it talks to the camera directly over USB, so it needs no vendor SDK
-and no driver installation.
+C and C++, C# (P/Invoke), Go (cgo), Julia, MATLAB, LabVIEW, Zig, and others.
+
+LoupeCam implements the camera's USB protocol itself, so you don't need the closed-source
+vendor SDK. There's no separate driver to install either: macOS needs no setup, Windows
+automatically uses its built-in WinUSB driver, and Linux needs only a small permissions
+file (a udev rule) for non-root access.
 
 ## Getting it
 

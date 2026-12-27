@@ -1,8 +1,11 @@
 # loupecam (Node.js)
 
-Node.js bindings for [LoupeCam](https://github.com/cinderblock/loupecam), the open
-driver for AmScope / ToupTek USB3 microscope cameras. They talk to the camera directly
-over USB, so they need no vendor SDK and no driver installation.
+Node.js bindings for [LoupeCam](https://github.com/cinderblock/loupecam), an open-source
+driver for AmScope / ToupTek USB3 microscope cameras. It implements the camera's USB
+protocol itself, so you don't need the closed-source vendor SDK. There's no separate
+driver to install either: macOS needs no setup, Windows automatically uses its built-in
+WinUSB driver, and Linux needs only a small permissions file (a udev rule) for non-root
+access.
 
 ```sh
 npm install loupecam    # or: bun add loupecam
