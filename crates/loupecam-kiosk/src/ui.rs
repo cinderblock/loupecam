@@ -4,7 +4,7 @@
 //! Immediate mode: [`App::draw`] paints everything and records each control's hit
 //! rectangle; touches are routed against the rectangles from the last draw.
 
-use crate::client::{CamState, CastInfo, Client, Command, RecordStatus, ServerEvent, Stats, StorageStatus};
+use crate::client::{CamState, CastInfo, Client, Command, RecordStatus, ServerEvent, Stats, StorageSettings, StorageStatus};
 use crate::gfx::{self, Align, Fonts};
 use crate::view::ZoomView;
 use serde_json::json;
@@ -35,9 +35,10 @@ enum Action {
     Grid,
     Crosshair,
     Preset(&'static str),
-    Storage(&'static str),
-    /// Save on this device for now, though the setting says USB only.
-    SaveLocally,
+    Destination(&'static str),
+    Fallback(Option<&'static str>),
+    /// Save here for now, as the chosen destination isn't available.
+    SaveInstead(&'static str),
     StopCast,
     Slider(SliderKind),
 }
@@ -49,7 +50,19 @@ enum SliderKind {
 }
 
 const PRESETS: [(&str, &str); 3] = [("smooth", "Smooth"), ("detailed", "Detailed"), ("timelapse", "Timelapse")];
-const STORAGE: [(&str, &str); 3] = [("off", "This device"), ("whenAvailable", "USB if inserted"), ("always", "USB only")];
+/// What to know about saving to memory, next to where it's chosen.
+const MEMORY_WARNING: &str = "Lost on restart or power-off: download from the web UI.";
+/// Places to save: (location, choice, "saving …", when it's not available, when it's full).
+const PLACES: [(&str, &str, &str, &str, &str); 4] = [
+    ("internal", "This device", "on this device", "No storage here", "this device is full"),
+    ("usb", "USB stick", "to the USB stick", "No USB stick", "the USB stick is full"),
+    ("network", "Network", "to the network share", "No network share", "the network share is full"),
+    ("memory", "Memory", "to memory", "Memory unavailable", "memory is full"),
+];
+
+fn place(location: &str) -> &'static (&'static str, &'static str, &'static str, &'static str, &'static str) {
+    PLACES.iter().find(|p| p.0 == location).unwrap_or(&PLACES[0])
+}
 const EXPOSURE_RANGE: (f32, f32) = (50.0, 2_000_000.0);
 
 /// A finger on the screen, and what it's doing.
@@ -80,9 +93,9 @@ pub struct App {
     stats: Stats,
     record: RecordStatus,
     storage: StorageStatus,
-    /// The user chose to save on this device while no stick is in ("USB only" setting).
-    /// Ends when a stick appears.
-    save_locally: bool,
+    /// The user chose to save here while the chosen destination isn't available. Ends when
+    /// it is, or when another is chosen.
+    save_instead: Option<&'static str>,
     cast: Option<CastInfo>,
     /// The current cast, rendered (when the kiosk can show it natively).
     cast_image: Option<Pixmap>,
@@ -121,7 +134,7 @@ impl App {
             stats: Stats::default(),
             record: RecordStatus::default(),
             storage: StorageStatus::default(),
-            save_locally: false,
+            save_instead: None,
             cast: None,
             cast_image: None,
             frame: None,
@@ -209,19 +222,22 @@ impl App {
             }
             ServerEvent::AuthFailed => self.auth_failed = true,
             ServerEvent::SetupRequired => self.setup_required = true,
-            ServerEvent::State(s) => self.state = Some(s),
+            ServerEvent::State(s) => self.state = Some(*s),
             ServerEvent::Stats(s) => self.stats = s,
             ServerEvent::Record(r) => {
                 if let (Some(_), None) = (&self.record.active, &r.active)
-                    && let Some(e) = &r.error
+                    && let Some(why) = match r.ended_by.as_deref() {
+                        Some("full") => r.last.as_ref().map(|l| format!("{}. Everything up to here is saved.", place(&l.location).4)),
+                        _ => r.error.clone(),
+                    }
                 {
-                    self.toast(format!("Recording stopped: {e}"));
+                    self.toast(format!("Recording stopped: {why}"));
                 }
-                self.record = r;
+                self.record = *r;
             }
             ServerEvent::Storage(s) => {
-                if s.usb_present {
-                    self.save_locally = false;
+                if self.state.as_ref().is_some_and(|st| s.ready(&st.settings.storage.destination)) {
+                    self.save_instead = None;
                 }
                 self.storage = s;
             }
@@ -443,18 +459,21 @@ impl App {
         match a {
             Action::Snap => {
                 self.flash = Some(Instant::now());
-                self.client.send(Command::Capture { local: self.save_locally });
+                self.client.send(Command::Capture { location: self.save_instead });
             }
             Action::Record => {
                 if self.record.active.is_some() {
                     self.client.send(Command::StopRecording);
                 } else {
-                    self.client.send(Command::StartRecording { preset: None, local: self.save_locally });
+                    self.client.send(Command::StartRecording { preset: None, location: self.save_instead });
                 }
             }
-            Action::SaveLocally => {
-                self.save_locally = true;
-                self.toast("Saving on this device until a USB stick is inserted".into());
+            Action::SaveInstead(l) => {
+                let destination = settings.map_or("", |s| s.storage.destination.as_str());
+                let until = if destination == "usb" { "a USB stick is inserted" } else { "the network share is back" };
+                let to = if l == "memory" { "to memory (lost on power-off)" } else { place(l).2 };
+                self.save_instead = Some(l);
+                self.toast(format!("Saving {to} until {until}"));
             }
             Action::CyclePreset => {
                 let cur = settings.map_or("smooth", |s| s.record.preset.as_str());
@@ -473,10 +492,17 @@ impl App {
                 self.client.send(Command::Patch(json!({ "autoExposure": on })));
             }
             Action::WhiteBalance => self.client.send(Command::WhiteBalance),
-            Action::Storage(m) => {
-                self.client.send(Command::Patch(json!({ "storage": { "usb": m } })));
+            Action::Destination(l) => {
+                self.client.send(Command::Patch(json!({ "storage": { "destination": l } })));
+                self.save_instead = None;
                 if let Some(s) = self.state.as_mut() {
-                    s.settings.storage.usb = m.to_string();
+                    s.settings.storage.destination = l.to_string();
+                }
+            }
+            Action::Fallback(l) => {
+                self.client.send(Command::Patch(json!({ "storage": { "fallback": l } })));
+                if let Some(s) = self.state.as_mut() {
+                    s.settings.storage.fallback = l.map(String::from);
                 }
             }
             Action::ToggleSettings => self.settings_open = !self.settings_open,
@@ -632,16 +658,18 @@ impl App {
         };
         self.fonts.draw_fit(pm, &status, x, y + 14.0, 13.0, false, gfx::muted(), Align::Left, w);
         let mut top = y + 26.0;
-        // Where captures go, when a USB stick is part of it.
-        if let Some((text, warn)) = self.storage_line(&settings.storage.usb) {
-            self.fonts.draw_fit(pm, &text, x, top + 12.0, 13.0, warn, if warn { gfx::red() } else { gfx::muted() }, Align::Left, w);
+        // Where captures go, if not simply on this device.
+        // With nowhere to save, saving is blocked (but a recording already running can still
+        // be stopped), and the notice over Snap and Record says so instead.
+        let blocked = recording.is_none() && self.nowhere_to_save(&settings.storage);
+        if let Some((text, color)) = self.storage_line(&settings.storage) {
+            if !blocked {
+                self.fonts.draw_fit(pm, text.as_str(), x, top + 12.0, 13.0, false, color, Align::Left, w);
+            }
             top += 18.0;
         }
 
         // Snap.
-        // "USB stick only" with no stick: saving is blocked (but a recording already
-        // running can still be stopped).
-        let blocked = recording.is_none() && self.usb_required_missing(&settings.storage.usb);
         let snap = cell(0, top, if portrait { 56.0 } else { 80.0 });
         self.button(pm, snap, "", Action::Snap, false, streaming && !blocked);
         gfx::camera_icon(pm, snap.x() + snap.width() / 2.0, snap.y() + snap.height() / 2.0 - 8.0, 30.0, if streaming && !blocked { gfx::text() } else { gfx::muted() });
@@ -672,10 +700,21 @@ impl App {
             gfx::fill_round_rect(pm, cover, 10.0, gfx::rgba(20, 22, 25, 255));
             gfx::stroke_round_rect(pm, cover, 10.0, 1.5, gfx::red());
             let cx = cover.x() + cover.width() / 2.0;
-            self.fonts.draw_fit(pm, "No USB stick", cx, cover.y() + 34.0, 18.0, true, gfx::red(), Align::Center, cover.width() - 16.0);
-            self.fonts.draw_fit(pm, "Insert one to save to it", cx, cover.y() + 56.0, 13.0, false, gfx::muted(), Align::Center, cover.width() - 16.0);
-            let b = Rect::from_xywh(cover.x() + 8.0, cover.bottom() - 60.0, cover.width() - 16.0, 52.0).unwrap();
-            self.button(pm, b, "Save on this device", Action::SaveLocally, false, true);
+            let destination = settings.storage.destination.as_str();
+            self.fonts.draw_fit(pm, place(destination).3, cx, cover.y() + 34.0, 18.0, true, gfx::red(), Align::Center, cover.width() - 16.0);
+            let hint = match destination {
+                "usb" => "Insert one to save",
+                "network" => "Saves when it's back",
+                _ => "Change in Settings",
+            };
+            self.fonts.draw_fit(pm, hint, cx, cover.y() + 56.0, 13.0, false, gfx::muted(), Align::Center, cover.width() - 16.0);
+            let instead = [("internal", "Use this device"), ("memory", "Use memory")];
+            if matches!(destination, "usb" | "network")
+                && let Some((l, label)) = instead.into_iter().find(|(l, _)| self.storage.ready(l))
+            {
+                let b = Rect::from_xywh(cover.x() + 8.0, cover.bottom() - 60.0, cover.width() - 16.0, 52.0).unwrap();
+                self.button(pm, b, label, Action::SaveInstead(l), false, true);
+            }
         }
 
         // Record mode.
@@ -731,15 +770,50 @@ impl App {
             y += 20.0;
         }
 
-        // Where captures go (when this server can use a USB stick).
-        if self.storage.usb_dir.is_some() {
+        // Where captures go (when this server has a choice).
+        let places: Vec<_> = PLACES.iter().filter(|p| self.storage.get(p.0).is_some()).collect();
+        let destination = settings.storage.destination.as_str();
+        if places.len() > 1 || places.iter().any(|p| p.0 != destination) {
             self.fonts.draw(pm, "Save to", x, y + 26.0, 15.0, true, gfx::text(), Align::Left);
-            let seg_w = (w - 90.0) / 3.0;
-            for (i, (key, label)) in STORAGE.iter().enumerate() {
+            let seg_w = (w - 90.0) / places.len() as f32;
+            for (i, p) in places.iter().enumerate() {
                 let b = Rect::from_xywh(x + 90.0 + seg_w * i as f32, y, seg_w - 4.0, 40.0).unwrap();
-                self.button(pm, b, label, Action::Storage(key), settings.storage.usb == *key, true);
+                self.button(pm, b, p.1, Action::Destination(p.0), destination == p.0, true);
             }
-            y += 52.0;
+            y += 48.0;
+            let on_memory = self.save_target(&settings.storage) == Some("memory");
+            let free = |l: &str| self.storage.get(l).and_then(|l| l.free_bytes).map(|b| format!("{} free", size_label(b)));
+            let ready = self.storage.ready(destination);
+            let memory_free = free("memory");
+            let line = if ready { free(destination) } else { Some(place(destination).3.to_string()) };
+            if let Some(mut line) = line {
+                if destination == "memory" {
+                    line = format!("{line}. {MEMORY_WARNING}");
+                }
+                let color = if ready && destination != "memory" { gfx::muted() } else { gfx::amber() };
+                self.fonts.draw_fit(pm, &line, x + 90.0, y + 8.0, 13.0, false, color, Align::Left, w - 90.0);
+                y += 18.0;
+            }
+            let mut fallbacks = vec![(None, "Stop")];
+            fallbacks.extend([(Some("internal"), "This device"), (Some("memory"), "Memory")].into_iter().filter(|(l, _)| l.is_some_and(|l| self.storage.get(l).is_some())));
+            if matches!(destination, "usb" | "network") && fallbacks.len() > 1 {
+                self.fonts.draw(pm, "If missing", x, y + 26.0, 15.0, true, gfx::text(), Align::Left);
+                let seg_w = (w - 90.0) / fallbacks.len() as f32;
+                for (i, (l, label)) in fallbacks.into_iter().enumerate() {
+                    let b = Rect::from_xywh(x + 90.0 + seg_w * i as f32, y, seg_w - 4.0, 40.0).unwrap();
+                    self.button(pm, b, label, Action::Fallback(l), settings.storage.fallback.as_deref() == l, true);
+                }
+                y += 48.0;
+                if settings.storage.fallback.as_deref() == Some("memory") {
+                    let line = match memory_free {
+                        Some(free) if on_memory => format!("{free}. {MEMORY_WARNING}"),
+                        _ => MEMORY_WARNING.to_string(),
+                    };
+                    self.fonts.draw_fit(pm, &line, x + 90.0, y + 8.0, 13.0, false, gfx::amber(), Align::Left, w - 90.0);
+                    y += 18.0;
+                }
+            }
+            y += 4.0;
         }
 
         // Record mode.
@@ -766,26 +840,44 @@ impl App {
         }
     }
 
-    /// The side panel's storage line: (text, whether it's a problem). `None` when captures
-    /// simply go to internal storage.
-    fn storage_line(&self, mode: &str) -> Option<(String, bool)> {
-        self.storage.usb_dir.as_ref()?;
-        let present = self.storage.usb_present;
-        if self.save_locally && !present {
-            return Some(("No USB stick: saving here".into(), false));
+    /// The side panel's storage line, short enough to fit at a readable size, and its color.
+    /// `None` when captures simply go to this device and there's room.
+    fn storage_line(&self, s: &StorageSettings) -> Option<(String, tiny_skia::Color)> {
+        let Some(target) = self.save_target(s) else {
+            return Some((place(&s.destination).3.to_string(), gfx::red()));
+        };
+        let free = self.storage.get(target).and_then(|l| l.free_bytes);
+        if free == Some(0) {
+            let full = match target {
+                "usb" => "USB stick is full",
+                "network" => "Share is full",
+                "memory" => "Memory is full",
+                _ => "Device is full",
+            };
+            return Some((full.to_string(), gfx::red()));
         }
-        match mode {
-            "always" if !present => Some(("No USB stick!".into(), true)),
-            "always" | "whenAvailable" if present => Some(("Saving to USB stick".into(), false)),
-            "whenAvailable" => Some(("No USB stick: saving here".into(), false)),
-            _ => None,
+        if target != s.destination {
+            let missing = if s.destination == "usb" { "No stick" } else { "No share" };
+            return Some((format!("{missing}: {}", if target == "memory" { "using memory" } else { "saving here" }), gfx::amber()));
+        }
+        match (target, free) {
+            ("internal", _) => None,
+            ("memory", Some(free)) => Some((format!("Memory: {} free", size_label(free)), gfx::amber())),
+            ("memory", None) => Some(("To memory".into(), gfx::amber())),
+            ("usb", _) => Some(("To USB stick".into(), gfx::muted())),
+            _ => Some(("To network share".into(), gfx::muted())),
         }
     }
 
-    /// The setting requires a USB stick, there's none, and the user hasn't chosen to save
-    /// here instead.
-    fn usb_required_missing(&self, mode: &str) -> bool {
-        mode == "always" && self.storage.usb_dir.is_some() && !self.storage.usb_present && !self.save_locally
+    /// Where the next capture goes; `None` if it can't be saved. Mirrors `Storage::target`
+    /// on the server.
+    fn save_target<'a>(&self, s: &'a StorageSettings) -> Option<&'a str> {
+        let fallback = s.fallback.as_deref().filter(|_| matches!(s.destination.as_str(), "usb" | "network"));
+        [Some(s.destination.as_str()), fallback, self.save_instead].into_iter().flatten().find(|l| self.storage.ready(l))
+    }
+
+    fn nowhere_to_save(&self, s: &StorageSettings) -> bool {
+        !self.storage.locations.is_empty() && self.save_target(s).is_none()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -841,6 +933,17 @@ fn render_cast(c: &CastInfo, bytes: &[u8]) -> anyhow::Result<Pixmap> {
             Ok(pm)
         }
         m => anyhow::bail!("{m} isn't shown natively"),
+    }
+}
+
+fn size_label(bytes: u64) -> String {
+    let b = bytes as f64;
+    if b >= 1e12 {
+        format!("{:.1} TB", b / 1e12)
+    } else if b >= 1e9 {
+        format!("{:.1} GB", b / 1e9)
+    } else {
+        format!("{:.0} MB", b / 1e6)
     }
 }
 

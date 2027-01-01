@@ -47,15 +47,36 @@ pub struct Settings {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StorageSettings {
-    /// `off`, `whenAvailable` or `always`.
-    pub usb: String,
+    /// `internal`, `usb`, `network` or `memory`.
+    pub destination: String,
+    /// `internal` or `memory`: where to save when a USB stick or share isn't available.
+    pub fallback: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StorageStatus {
-    pub usb_dir: Option<String>,
-    pub usb_present: bool,
+    /// The places the server can save to.
+    pub locations: Vec<LocationStatus>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LocationStatus {
+    pub location: String,
+    /// `ready`, `missing` or `unreachable`.
+    pub state: String,
+    pub free_bytes: Option<u64>,
+}
+
+impl StorageStatus {
+    pub fn get(&self, location: &str) -> Option<&LocationStatus> {
+        self.locations.iter().find(|l| l.location == location)
+    }
+
+    pub fn ready(&self, location: &str) -> bool {
+        self.get(location).is_some_and(|l| l.state == "ready")
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -86,6 +107,7 @@ pub struct Stats {
 pub struct Recording {
     pub name: Option<String>,
     pub mode: String,
+    pub location: String,
     pub seconds: f64,
     pub frames: u64,
     pub stills: u32,
@@ -96,6 +118,8 @@ pub struct Recording {
 pub struct RecordStatus {
     pub active: Option<Recording>,
     pub last: Option<Recording>,
+    /// `user`, `full` or `error`.
+    pub ended_by: Option<String>,
     pub error: Option<String>,
     pub encoder_missing: Option<String>,
 }
@@ -117,9 +141,9 @@ pub enum ServerEvent {
     AuthFailed,
     /// The server hasn't been set up yet (first-run setup, in a browser).
     SetupRequired,
-    State(CamState),
+    State(Box<CamState>),
     Stats(Stats),
-    Record(RecordStatus),
+    Record(Box<RecordStatus>),
     Storage(StorageStatus),
     Cast(Option<CastInfo>),
     /// A new preview frame is in [`Client::frame`].
@@ -132,11 +156,10 @@ pub enum ServerEvent {
 
 #[derive(Debug, Clone)]
 pub enum Command {
-    /// Take a still; `local` saves it on the server's own storage whatever the USB
-    /// setting says.
-    Capture { local: bool },
-    /// Start recording, switching to a preset first if given (`local` as for capture).
-    StartRecording { preset: Option<String>, local: bool },
+    /// Take a still, saved to `location` if given, whatever the settings say.
+    Capture { location: Option<&'static str> },
+    /// Start recording, switching to a preset first if given (`location` as for capture).
+    StartRecording { preset: Option<String>, location: Option<&'static str> },
     StopRecording,
     /// Make a record preset's settings the current record settings.
     ApplyPreset(String),
@@ -326,25 +349,26 @@ fn requests(base: &str, token: Option<&str>, rx: Receiver<Command>, notify: &(dy
     let json = |b: &[u8]| serde_json::from_slice::<Value>(b).unwrap_or(Value::Null);
     for cmd in rx {
         let result = match &cmd {
-            Command::Capture { local } => call("POST", if *local { "/api/capture?location=internal" } else { "/api/capture" }, None).map(|b| {
-                let v = json(&b);
-                let usb = if v["location"] == "usb" { " to the USB stick" } else { "" };
-                Some(format!("Saved {}{usb}", v["name"].as_str().unwrap_or("capture")))
-            }),
-            Command::StartRecording { preset, local } => {
+            Command::Capture { location } => {
+                let query = location.map_or(String::new(), |l| format!("?location={l}"));
+                call("POST", &format!("/api/capture{query}"), None).map(|b| {
+                    let v = json(&b);
+                    Some(format!("Saved {}{}", v["name"].as_str().unwrap_or("capture"), saved_to(&v)))
+                })
+            }
+            Command::StartRecording { preset, location } => {
                 let mut body = json!({});
                 if let Some(p) = preset {
                     body["preset"] = json!(p);
                 }
-                if *local {
-                    body["location"] = json!("internal");
+                if let Some(l) = location {
+                    body["location"] = json!(l);
                 }
                 call("POST", "/api/record/start", Some(body)).map(|_| None)
             }
             Command::StopRecording => call("POST", "/api/record/stop", None).map(|b| {
                 let v = json(&b);
-                let usb = if v["location"] == "usb" { " to the USB stick" } else { "" };
-                v["name"].as_str().map(|n| format!("Saved {n}{usb}"))
+                v["name"].as_str().map(|n| format!("Saved {n}{}", saved_to(&v)))
             }),
             Command::ApplyPreset(p) => call("GET", "/api/record", None).and_then(|b| {
                 let preset = json(&b)["presets"][p].clone();
@@ -369,6 +393,16 @@ fn requests(base: &str, token: Option<&str>, rx: Receiver<Command>, notify: &(dy
             Ok(None) => {}
             Err(e) => notify(ServerEvent::Message(format!("{}: {e}", describe(&cmd)))),
         }
+    }
+}
+
+/// Where a capture or recording went, if not simply on this device.
+fn saved_to(v: &Value) -> &'static str {
+    match v["location"].as_str() {
+        Some("usb") => " to the USB stick",
+        Some("network") => " to the network share",
+        Some("memory") => " to memory",
+        _ => "",
     }
 }
 
