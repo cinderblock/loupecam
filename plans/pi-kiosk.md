@@ -120,6 +120,8 @@ work in both the camera view and cast content.
 
 ### USB stick storage (added 2026-10-17)
 
+The settings below were replaced on 2026-12-31: see [storage-destinations.md](storage-destinations.md).
+
 - `storage.usb` setting: `off` (internal), `whenAvailable` (stick if inserted, else
   internal), `always` (stick only; capture/record fail with "No USB stick…").
 - The server looks for the stick at `--usb-dir` (default on Linux `/media/loupecam/usb`;

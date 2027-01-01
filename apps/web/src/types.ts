@@ -40,19 +40,29 @@ export interface Settings {
     saveRaw: boolean
   }
   record: RecordSettings
-  storage: { usb: UsbMode }
+  storage: StorageSettings
   updates: { autoInstall: boolean; checkIntervalHours: number }
   calibration: CalibrationSettings
 }
 
-/** Whether captures go to a USB stick: never, when one is inserted, or only there. */
-export type UsbMode = 'off' | 'whenAvailable' | 'always'
-export type Location = 'internal' | 'usb'
+export type Location = 'internal' | 'usb' | 'network' | 'memory'
 
+export interface StorageSettings {
+  destination: Location
+  /** Where to save when a USB stick or network share isn't available (null: don't). */
+  fallback: 'internal' | 'memory' | null
+}
+
+export interface LocationStatus {
+  location: Location
+  state: 'ready' | 'missing' | 'unreachable'
+  /** Room for captures (null: unknown). */
+  freeBytes: number | null
+}
+
+/** The places this server can save to. */
 export interface StorageStatus {
-  /** Where the server looks for a stick (null: USB storage isn't set up). */
-  usbDir: string | null
-  usbPresent: boolean
+  locations: LocationStatus[]
 }
 
 export type RecordPreset = 'smooth' | 'detailed' | 'timelapse' | 'custom'
@@ -88,6 +98,8 @@ export interface Recording {
 export interface RecordStatus {
   active: Recording | null
   last: Recording | null
+  /** Why `last` ended: someone stopped it, no space was left, or `error`. */
+  endedBy: 'user' | 'full' | 'error' | null
   error: string | null
   encoders: string[]
   /** Why there's no encoder, as a sentence to show. */

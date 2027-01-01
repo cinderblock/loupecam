@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, AuthError, getToken, wsUrl } from './api'
-import type { CalibrationStatus, CastInfo, LiveStats, Patch, RecordStatus, Settings, State, StorageStatus, UpdateStatus } from './types'
+import { LOCATIONS } from './storage'
+import type { CalibrationStatus, CastInfo, LiveStats, Location, Patch, RecordStatus, Settings, State, StorageStatus, UpdateStatus } from './types'
 
 export interface Camera {
   state: State | null
@@ -9,8 +10,9 @@ export interface Camera {
   calibration: CalibrationStatus | null
   record: RecordStatus | null
   storage: StorageStatus | null
-  /** Counts USB sticks inserted since connecting (a stick-scoped choice can key on it). */
-  usbInsertions: number
+  /** How often each place to save has become available since connecting (a choice that
+   *  lasts until it's back can key on it). */
+  arrivals: Partial<Record<Location, number>>
   /** What is being cast to the display (null: nothing). */
   cast: CastInfo | null
   /** Latest preview frame, decoded. */
@@ -45,8 +47,9 @@ export function useCamera(onError: (message: string) => void): Camera {
   const [calibration, setCalibration] = useState<CalibrationStatus | null>(null)
   const [record, setRecord] = useState<RecordStatus | null>(null)
   const [storage, setStorage] = useState<StorageStatus | null>(null)
-  const [usbInsertions, setUsbInsertions] = useState(0)
-  const usbWasPresent = useRef(false)
+  const [arrivals, setArrivals] = useState<Partial<Record<Location, number>>>({})
+  const wasReady = useRef<Location[]>([])
+  const wasRecording = useRef(false)
   const [cast, setCast] = useState<CastInfo | null>(null)
   const [frame, setFrame] = useState<ImageBitmap | null>(null)
   const [connected, setConnected] = useState(false)
@@ -84,11 +87,21 @@ export function useCamera(onError: (message: string) => void): Camera {
           else if (msg.type === 'stats') setStats(msg as LiveStats)
           else if (msg.type === 'update') setUpdate(msg as UpdateStatus)
           else if (msg.type === 'calibration') setCalibration(msg as CalibrationStatus)
-          else if (msg.type === 'record') setRecord(msg as RecordStatus)
+          else if (msg.type === 'record') {
+            const r = msg as RecordStatus
+            if (wasRecording.current && !r.active) {
+              if (r.endedBy === 'full' && r.last) onErrorRef.current(`Recording stopped: ${LOCATIONS[r.last.location].full}. Everything up to here is saved.`)
+              else if (r.endedBy === 'error') onErrorRef.current(`Recording stopped: ${r.error}`)
+            }
+            wasRecording.current = !!r.active
+            setRecord(r)
+          }
           else if (msg.type === 'storage') {
             const st = msg as StorageStatus
-            if (st.usbPresent && !usbWasPresent.current) setUsbInsertions((n) => n + 1)
-            usbWasPresent.current = st.usbPresent
+            const ready = st.locations.filter((l) => l.state === 'ready').map((l) => l.location)
+            const arrived = ready.filter((l) => !wasReady.current.includes(l))
+            if (arrived.length) setArrivals((n) => ({ ...n, ...Object.fromEntries(arrived.map((l) => [l, (n[l] ?? 0) + 1])) }))
+            wasReady.current = ready
             setStorage(st)
           }
           else if (msg.type === 'display') setCast((msg as { cast: CastInfo | null }).cast)
@@ -153,5 +166,5 @@ export function useCamera(onError: (message: string) => void): Camera {
     [flush],
   )
 
-  return { state, stats, update, calibration, record, storage, usbInsertions, cast, frame, connected, authNeeded, patch }
+  return { state, stats, update, calibration, record, storage, arrivals, cast, frame, connected, authNeeded, patch }
 }

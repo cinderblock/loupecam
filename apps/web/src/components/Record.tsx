@@ -3,6 +3,7 @@ import { Button } from 'react-aria-components'
 import { api } from '../api'
 import { bytesParts, formatBitrate, formatDuration, formatInterval, parseBitrateKbps, parseIntervalSeconds } from '../format'
 import type { DeviceSummary, Location, Patch, RecordMode, RecordPreset, RecordSettings, RecordStatus, Settings } from '../types'
+import { LOCATIONS } from '../storage'
 import { ChipGroup, Segmented, Slider, Timestamp, Toggle, UnitValue } from './widgets'
 
 type Presets = Partial<Record<RecordPreset, RecordSettings>>
@@ -196,6 +197,9 @@ export function RecordPanel({
         onChange={(v) => set({ bitrateKbps: Math.round(v) })}
       />
       {recording && <p className="hint">Changes apply to the next recording.</p>}
+      {status?.endedBy === 'full' && status.last && !status.active && (
+        <p className="hint warn">The last recording stopped because {LOCATIONS[status.last.location].full}.</p>
+      )}
       {status?.error && <p className="hint warn">Last recording failed: {status.error}</p>}
       {status?.last && !status.active && (
         <p className="hint record-last">

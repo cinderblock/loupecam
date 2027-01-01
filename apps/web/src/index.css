@@ -227,6 +227,11 @@ input.number,
   align-items: center;
   gap: 4px;
 }
+.toolbar-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-left: auto;
+}
 .toolbar-sep {
   width: 1px;
   height: 20px;
@@ -1285,7 +1290,7 @@ button.danger[data-hovered]:not([data-disabled]) {
   color: #8fd0ff;
 }
 
-.usb-blocked {
+.save-blocked {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -1294,6 +1299,11 @@ button.danger[data-hovered]:not([data-disabled]) {
   border-radius: 6px;
   color: #ff9a9d;
   font-weight: 600;
+}
+.save-note {
+  margin-right: 6px;
+  color: var(--warn);
+  white-space: nowrap;
 }
 
 @media (max-width: 800px) {
@@ -1317,9 +1327,6 @@ button.danger[data-hovered]:not([data-disabled]) {
   }
   .toolbar .spacer {
     display: none;
-  }
-  .toolbar-actions {
-    margin-left: auto;
   }
   button,
   .chip-btn,

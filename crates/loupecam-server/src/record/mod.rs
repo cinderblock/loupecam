@@ -13,7 +13,7 @@ use crate::calibration::Calibration;
 use crate::captures;
 use crate::service::{Captured, FrameEnvelope, Service};
 use crate::settings::{DemosaicSetting, RecordMode, RecordSettings, Settings};
-use crate::storage::{Location, Storage};
+use crate::storage::{self, Location, Storage};
 use encoder::{EncoderConfig, VideoEncoder};
 use loupecam_isp::{Image8, develop, resize, yuv};
 use mp4::Fmp4Writer;
@@ -33,7 +33,7 @@ pub struct Recording {
     /// when no encoder is available).
     pub name: Option<String>,
     pub mode: RecordMode,
-    /// Where the files are going (internal storage or the USB stick).
+    /// Where the files are going.
     pub location: Location,
     pub encoder: Option<&'static str>,
     pub width: u32,
@@ -53,12 +53,49 @@ pub struct RecordStatus {
     pub active: Option<Recording>,
     /// The last finished recording.
     pub last: Option<Recording>,
-    /// Why the last recording failed or stopped early.
+    /// Why `last` ended.
+    pub ended_by: Option<EndedBy>,
+    /// Why the last recording failed, or couldn't start.
     pub error: Option<String>,
     /// H.264 encoders this machine has, in order of preference.
     pub encoders: Vec<&'static str>,
     /// Why `encoders` is empty, as a sentence to show the user.
     pub encoder_missing: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EndedBy {
+    /// Someone stopped it (or the server was shut down).
+    User,
+    /// Its destination ran out of space. The video is finished properly.
+    Full,
+    /// Something went wrong (see `error`).
+    Error,
+}
+
+/// Why a recording couldn't start.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum StartError {
+    #[error("{0}")]
+    Full(String),
+    #[error("{0}")]
+    Other(String),
+}
+
+impl From<String> for StartError {
+    fn from(e: String) -> Self {
+        StartError::Other(e)
+    }
+}
+
+impl From<storage::Error> for StartError {
+    fn from(e: storage::Error) -> Self {
+        match e {
+            storage::Error::Full(_) => StartError::Full(e.to_string()),
+            storage::Error::Unavailable(m) => StartError::Other(m),
+        }
+    }
 }
 
 enum Slot {
@@ -96,14 +133,14 @@ impl Recorder {
     }
 
     /// Start recording with the current `record` settings, into `location` if given
-    /// (else where the `storage.usb` setting says).
-    pub async fn start(self: &Arc<Self>, location: Option<Location>) -> Result<Recording, String> {
+    /// (else where the `storage` settings say).
+    pub async fn start(self: &Arc<Self>, location: Option<Location>) -> Result<Recording, StartError> {
         // Claim the slot first so concurrent starts can't both proceed.
         {
             let mut slot = self.running.lock().unwrap();
             match &*slot {
-                Slot::Starting => return Err("already starting a recording".into()),
-                Slot::Running { task, .. } if !task.is_finished() => return Err("already recording".into()),
+                Slot::Starting => return Err(StartError::Other("already starting a recording".into())),
+                Slot::Running { task, .. } if !task.is_finished() => return Err(StartError::Other("already recording".into())),
                 _ => *slot = Slot::Starting,
             }
         }
@@ -123,7 +160,7 @@ impl Recorder {
             }
             Err(e) => {
                 *self.running.lock().unwrap() = Slot::Idle;
-                self.status.send_modify(|s| s.error = Some(e.clone()));
+                self.status.send_modify(|s| s.error = Some(e.to_string()));
                 Err(e)
             }
         }
@@ -147,12 +184,13 @@ impl Recorder {
         self.status.borrow().last.clone()
     }
 
-    async fn prepare(&self, location: Option<Location>) -> Result<Job, String> {
+    async fn prepare(&self, location: Option<Location>) -> Result<Job, StartError> {
         let shared = &self.service.shared;
         let settings = shared.state.borrow().settings.clone();
         let rs = settings.record.clone();
         // Where it goes is decided once, up front.
-        let (dir, location) = self.storage.target_for(settings.storage.usb, location)?;
+        let (dir, location) = self.storage.target(&settings.storage, location).await?;
+        self.storage.check_room(location, 0).await?;
         // Switch the stream size for the recording if asked.
         let mut restore_size = None;
         if let Some(i) = rs.stream_size_index
@@ -166,7 +204,7 @@ impl Recorder {
             if let Some((prev, _)) = restore_size {
                 let _ = self.service.patch(serde_json::json!({ "sizeIndex": prev })).await;
             }
-            Err::<Job, _>(e)
+            Err::<Job, _>(StartError::Other(e))
         };
         let Some(first) = first else { return fail("no frames from camera".into()).await };
         let (w, h) = output_size(&first, &settings, &rs);
@@ -196,17 +234,16 @@ impl Recorder {
             None => (None, None),
             Some(_) => {
                 let dir = dir.clone();
-                let made = tokio::task::spawn_blocking(move || -> std::io::Result<(String, File)> {
+                let made = storage::file_work(location, move || -> std::io::Result<(String, File)> {
                     std::fs::create_dir_all(&dir)?;
                     let stem = captures::unique_stem(&dir, &now.strftime("%Y%m%d-%H%M%S").to_string(), "mp4");
                     let name = format!("{stem}.mp4");
                     Ok((name.clone(), File::create(dir.join(&name))?))
                 })
-                .await
-                .map_err(|e| e.to_string())?;
-                match made {
+                .await;
+                match made.and_then(|r| Ok(r?)) {
                     Ok((name, file)) => (Some(name), Some(Fmp4Writer::new(BufWriter::new(file), w, h))),
-                    Err(e) => return fail(format!("creating the video file: {e}")).await,
+                    Err(e) => return fail(format!("creating the video file: {}", storage::describe(&e, location))).await,
                 }
             }
         };
@@ -254,7 +291,9 @@ impl Recorder {
         let mut last_frame: Option<Instant> = None;
         let mut last_status = Instant::now();
         let mut last_sync = Instant::now();
+        let mut last_space_check = Instant::now();
         let mut error = None;
+        let mut ended_by = EndedBy::User;
         loop {
             // Wait for the next frame to record. `biased` so a stop wins over a frame that
             // is already due; when frames are slow to process, one always is.
@@ -295,12 +334,17 @@ impl Recorder {
             let exposure_us = shared.stats.borrow().exposure_us;
             let (dir, location) = (job.dir.clone(), job.recording.location);
             let sync = last_sync.elapsed() > Duration::from_secs(5);
+            let check_space = last_space_check.elapsed() > Duration::from_secs(1);
+            let storage = self.storage.clone();
             let (enc, writer) = (job.enc.take(), job.writer.take());
             let (w, h) = (job.recording.width, job.recording.height);
-            let r = tokio::task::spawn_blocking(move || {
+            let r = storage::file_work(location, move || {
                 let mut enc = enc;
                 let mut writer = writer;
                 let r = (|| -> anyhow::Result<bool> {
+                    if check_space && storage.room(location) == Some(0) {
+                        return Err(storage::Error::Full(location).into());
+                    }
                     if let (Some(enc), Some(writer)) = (enc.as_mut(), writer.as_mut()) {
                         let img = develop_video(&env, &settings, &calibration, w, h);
                         let out = enc.encode(&yuv::rgb_to_i420(&img), time)?;
@@ -312,7 +356,7 @@ impl Recorder {
                     if rs.mode == RecordMode::Timelapse && rs.timelapse_stills {
                         let gain = settings.gain;
                         let c = Captured { frame: env, calibration, settings, exposure_us, gain };
-                        captures::save(&c, &dir, location)?;
+                        captures::save(&captures::develop(&c)?, &storage, &dir, location)?;
                         return Ok(true);
                     }
                     Ok(false)
@@ -320,21 +364,39 @@ impl Recorder {
                 (enc, writer, r)
             })
             .await;
-            let Ok((enc, writer, r)) = r else {
-                error = Some("recording task panicked".to_string());
-                break;
+            let (enc, writer, r) = match r {
+                Ok(r) => r,
+                Err(e) => {
+                    error = Some(storage::describe(&e, location));
+                    ended_by = EndedBy::Error;
+                    break;
+                }
             };
             (job.enc, job.writer) = (enc, writer);
             if sync {
                 last_sync = Instant::now();
+            }
+            if check_space {
+                last_space_check = Instant::now();
             }
             match r {
                 Ok(still) => {
                     job.recording.frames += 1;
                     job.recording.stills += still as u32;
                 }
+                Err(e) if storage::is_full(&e) => {
+                    ended_by = EndedBy::Full;
+                    break;
+                }
                 Err(e) => {
-                    error = Some(format!("{e:#}"));
+                    error = Some(storage::describe(&e, location));
+                    ended_by = EndedBy::Error;
+                    if location == Location::Network && storage::is_io(&e) {
+                        // The share is gone. Trying to finish the file would only wait for
+                        // it again, as does closing it, so leave that behind.
+                        let rest = (job.enc.take(), job.writer.take());
+                        tokio::task::spawn_blocking(move || drop(rest));
+                    }
                     break;
                 }
             }
@@ -350,18 +412,29 @@ impl Recorder {
         job.recording.seconds = t0.elapsed().as_secs_f64();
         let (enc, writer) = (job.enc.take(), job.writer.take());
         let timelapse = rs.mode == RecordMode::Timelapse;
-        let finished = tokio::task::spawn_blocking(move || -> anyhow::Result<u64> {
+        let location = job.recording.location;
+        let storage = self.storage.clone();
+        let finished = storage::file_work(location, move || -> anyhow::Result<u64> {
             let (Some(mut enc), Some(mut writer)) = (enc, writer) else { return Ok(0) };
             write(&mut writer, &enc.finish()?, timelapse)?;
             let file = writer.finish()?.into_inner().map_err(|e| e.into_error())?;
             file.sync_all()?;
+            storage.room(location);
             Ok(file.metadata()?.len())
         })
         .await;
-        match finished {
-            Ok(Ok(bytes)) => job.recording.bytes = bytes,
-            Ok(Err(e)) => error = error.or(Some(format!("finishing the video: {e:#}"))),
-            Err(e) => error = error.or(Some(e.to_string())),
+        match finished.and_then(|r| r) {
+            // Nothing to finish: no video, or it was left behind with a share that's gone.
+            Ok(0) => {}
+            Ok(bytes) => job.recording.bytes = bytes,
+            Err(e) => error = error.or(Some(format!("finishing the video: {}", storage::describe(&e, location)))),
+        }
+        if error.is_some() {
+            ended_by = EndedBy::Error;
+            if location == Location::Network {
+                // Show whether it's gone right away.
+                let _ = self.storage.test_network(true).await;
+            }
         }
         if let Some((prev, ours)) = job.restore_size
             && self.service.shared.state.borrow().settings.size_index == ours
@@ -370,11 +443,12 @@ impl Recorder {
         }
         match &error {
             Some(e) => tracing::warn!(file = ?job.recording.name, "recording stopped: {e}"),
-            None => tracing::info!(file = ?job.recording.name, frames = job.recording.frames, "recording finished"),
+            None => tracing::info!(file = ?job.recording.name, frames = job.recording.frames, ?ended_by, "recording finished"),
         }
         self.status.send_modify(|s| {
             s.active = None;
             s.last = Some(job.recording.clone());
+            s.ended_by = Some(ended_by);
             s.error = error;
         });
     }
@@ -533,7 +607,8 @@ mod tests {
         use crate::settings::RecordPreset;
         let dir = std::env::temp_dir().join(format!("loupecam-rec-{}", std::process::id()));
         let service = Service::spawn_with(Settings::default(), crate::service::Source::Simulated);
-        let rec = Recorder::new(service.clone(), Storage::spawn(dir.clone(), None));
+        let storage = Storage::spawn(storage::Dirs { internal: Some(dir.clone()), ..Default::default() });
+        let rec = Recorder::new(service.clone(), storage.clone());
 
         // Smooth: the 1228×922 stream fits 1280×960, so it's recorded as is.
         let r = rec.start(None).await.unwrap();
@@ -561,6 +636,28 @@ mod tests {
         let stills = std::fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "jpg")).count();
         assert_eq!(stills as u32, done.stills);
         assert!(rec.status.borrow().error.is_none());
+        assert_eq!(rec.status.borrow().ended_by, Some(EndedBy::User));
+
+        // Running out of space ends a recording by itself, and the video is complete.
+        service.patch(serde_json::json!({ "record": RecordSettings::default() })).await.unwrap();
+        rec.start(None).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        storage.fill();
+        let mut status = rec.status.subscribe();
+        let s = tokio::time::timeout(Duration::from_secs(20), status.wait_for(|s| s.active.is_none())).await.unwrap().unwrap().clone();
+        assert_eq!((s.ended_by, s.error), (Some(EndedBy::Full), None));
+        let last = s.last.unwrap();
+        let file = dir.join(last.name.unwrap());
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), last.bytes);
+        let out = std::process::Command::new("ffprobe")
+            .args(["-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), last.frames.to_string());
+        assert!(out.stderr.is_empty());
+        // And nothing more can start.
+        assert!(matches!(rec.start(None).await, Err(StartError::Full(_))));
 
         let s = service.clone();
         tokio::task::spawn_blocking(move || s.shutdown()).await.unwrap();

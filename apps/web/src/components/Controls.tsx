@@ -1,6 +1,7 @@
 import { Button } from 'react-aria-components'
-import type { DeviceSummary, LiveStats, Patch, Settings, StorageStatus } from '../types'
-import { formatExposure, parseExposureUs, parsePercentFraction } from '../format'
+import type { DeviceSummary, LiveStats, Location, Patch, Settings, StorageSettings, StorageStatus } from '../types'
+import { canDisappear, LOCATIONS, planSave, statusOf } from '../storage'
+import { formatBytes, formatExposure, parseExposureUs, parsePercentFraction } from '../format'
 import { ChipGroup, Section, Segmented, Slider, Toggle } from './widgets'
 
 interface Props {
@@ -341,44 +342,87 @@ export function Controls({ s, device, stats, patch, onWhiteBalanceOnce, onClearR
   )
 }
 
+/** Where captures and recordings go. Hidden when the server has only one place. */
+function SaveTo({
+  s,
+  storage,
+  saveTo,
+  patch,
+  canOperate,
+}: {
+  s: Settings
+  storage: StorageStatus
+  saveTo?: Location
+  patch: (p: Patch<Settings>) => void
+  canOperate: boolean
+}) {
+  const { destination, fallback } = s.storage
+  const places = storage.locations.map((l) => l.location)
+  if (places.length < 2 && places[0] === destination) return null
+
+  const plan = planSave(s.storage, storage)
+  const target = plan.target ?? saveTo
+  const shown = target ?? destination
+  const free = statusOf(storage, shown)?.freeBytes ?? null
+  const unavailable = LOCATIONS[destination].unavailable
+  const parts: string[] = []
+  if (!target) parts.push(`${unavailable}: capturing and recording are stopped.`)
+  else if (plan.missing) parts.push(`${unavailable}: saving ${LOCATIONS[target].saved} until it's back.`)
+  if (target && free !== null) {
+    const minutes = Math.floor((free * 8) / (s.record.bitrateKbps * 1000) / 60)
+    const length = minutes < 1 ? 'under 1\u00A0min' : `about ${minutes}\u00A0min`
+    const video = shown === 'memory' && s.record.mode === 'video' && free > 0 ? `, ${length} of video` : ''
+    parts.push(`${formatBytes(free)} free${video}.`)
+  }
+  if (target === 'memory') parts.push('Files are lost when this device restarts or loses power: download them first.')
+
+  const fallbacks: [StorageSettings['fallback'] | 'none', string][] = [['none', 'Stop and tell me']]
+  if (places.includes('internal')) fallbacks.push(['internal', 'Save on this device'])
+  if (places.includes('memory')) fallbacks.push(['memory', 'Save to memory'])
+  return (
+    <>
+      <ChipGroup
+        label="Save to"
+        disabled={!canOperate}
+        value={destination}
+        options={places.map((l) => [l, LOCATIONS[l].choice])}
+        onChange={(v) => patch({ storage: { destination: v } })}
+      />
+      {parts.length > 0 && <p className={plan.missing || free === 0 || target === 'memory' ? 'hint warn' : 'hint'}>{parts.join(' ')}</p>}
+      {canDisappear(destination) && fallbacks.length > 1 && (
+        <ChipGroup
+          label={destination === 'usb' ? 'If there’s no stick' : 'If it can’t be reached'}
+          disabled={!canOperate}
+          value={fallback ?? 'none'}
+          options={fallbacks as [string, string][]}
+          onChange={(v) => patch({ storage: { fallback: v === 'none' ? null : (v as StorageSettings['fallback']) } })}
+        />
+      )}
+      {canDisappear(destination) && fallback === 'memory' && target !== 'memory' && (
+        <p className="hint warn">Files saved to memory are lost when this device restarts or loses power.</p>
+      )}
+    </>
+  )
+}
+
 export function CaptureSettingsPanel({
   s,
   storage,
+  saveTo,
   patch,
-  admin,
   canOperate = true,
 }: {
   s: Settings
   storage: StorageStatus | null
+  /** Where captures go for now, when the chosen destination isn't available. */
+  saveTo?: Location
   patch: (p: Patch<Settings>) => void
-  admin: boolean
   canOperate?: boolean
 }) {
   const c = s.capture
   return (
     <>
-      {storage?.usbDir && (
-        <>
-          <ChipGroup
-            label="Save to"
-            disabled={!admin}
-            value={s.storage.usb}
-            options={[
-              ['off', 'This device'],
-              ['whenAvailable', 'USB when inserted'],
-              ['always', 'USB stick only'],
-            ]}
-            onChange={(v) => patch({ storage: { usb: v } })}
-          />
-          <p className={!storage.usbPresent && s.storage.usb === 'always' ? 'hint warn' : 'hint'}>
-            {storage.usbPresent
-              ? 'USB stick inserted: captures and recordings go to its LoupeCam folder.'
-              : s.storage.usb === 'always'
-                ? 'No USB stick: capturing and recording are paused until one is inserted (or choose “Save here for now”).'
-                : 'No USB stick inserted.'}
-          </p>
-        </>
-      )}
+      {storage && <SaveTo s={s} storage={storage} saveTo={saveTo} patch={patch} canOperate={canOperate} />}
       <div className="chip-field">
         <span className="field-label">Format</span>
         <Segmented

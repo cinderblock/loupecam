@@ -17,6 +17,9 @@ pub fn muted() -> Color {
 pub fn accent() -> Color {
     Color::from_rgba8(63, 169, 255, 255)
 }
+pub fn amber() -> Color {
+    Color::from_rgba8(240, 180, 80, 255)
+}
 pub fn red() -> Color {
     Color::from_rgba8(229, 72, 77, 255)
 }

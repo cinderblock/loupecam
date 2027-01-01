@@ -4,6 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/cinderblock/loupecam/master/packaging/linux/install.sh | sudo sh
 #   sudo sh install.sh [--version v0.2.0] [--binary ./loupecam] [--listen 0.0.0.0:8080]
 #                      [--setup-code [CODE]] [--kiosk [--rotate 180] [--no-browser]]
+#                      [--share //nas/loupecam [--share-credentials FILE]] [--memory-captures]
 #
 # Downloads the release binary for this machine (checked against the release's
 # SHA256SUMS), installs it to /opt/loupecam, adds the camera udev rule, a `loupecam`
@@ -15,6 +16,12 @@
 # --kiosk also runs the touchscreen UI on the attached display (loupecam-kiosk.service,
 # on tty1 instead of the console login), installing cage and Chromium for casts it
 # can't show natively unless --no-browser. Its settings: /etc/loupecam/kiosk.env.
+#
+# --share offers a network share as a place to save captures: //server/share (SMB) or
+# server:/path (NFS). For SMB it asks for the user name and password, or reads them from
+# the --share-credentials file ("username=…" and "password=…" lines, see mount.cifs(8)).
+# --memory-captures offers a RAM disk, of up to half the RAM, whose files are lost at
+# power-off. Choose between the places in the web UI (Capture, Save to).
 set -eu
 
 REPO=cinderblock/loupecam
@@ -30,8 +37,11 @@ setup_code=
 kiosk=0
 rotate=0
 browser=1
+share=
+share_credentials=
+memory=0
 
-usage() { sed -n '2,17s/^# \{0,1\}//p' "$0"; exit "${1:-0}"; }
+usage() { sed -n '2,25s/^# \{0,1\}//p' "$0"; exit "${1:-0}"; }
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -48,10 +58,21 @@ while [ $# -gt 0 ]; do
 	--kiosk) kiosk=1; shift ;;
 	--rotate) rotate=$2; shift 2 ;;
 	--no-browser) browser=0; shift ;;
+	--share) share=$2; shift 2 ;;
+	--share-credentials) share_credentials=$2; shift 2 ;;
+	--memory-captures) memory=1; shift ;;
 	-h | --help) usage ;;
 	*) echo "unknown option: $1" >&2; usage 2 >&2 ;;
 	esac
 done
+
+case "$share" in
+"") ;;
+//?*/?*) share_type=cifs ;;
+/* | -*) echo "--share: expected //server/share (SMB) or server:/path (NFS), not $share" >&2; exit 2 ;;
+?*:/*) share_type=nfs ;;
+*) echo "--share: expected //server/share (SMB) or server:/path (NFS), not $share" >&2; exit 2 ;;
+esac
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root (sudo)" >&2; exit 1; }
 command -v systemctl >/dev/null || { echo "systemd is required" >&2; exit 1; }
@@ -103,6 +124,12 @@ else
 fi
 chmod 755 "$tmp/loupecam"
 "$tmp/loupecam" --version
+if [ -n "$share" ] || [ "$memory" = 1 ]; then
+	"$tmp/loupecam" serve --help | grep -q -- --network-dir || {
+		echo "--share and --memory-captures need a newer LoupeCam than this" >&2
+		exit 1
+	}
+fi
 
 # The camera is reached through the plugdev group (see 99-loupecam.rules).
 getent group plugdev >/dev/null || groupadd --system plugdev
@@ -148,6 +175,10 @@ LOUPECAM_LISTEN=$listen
 # log) can do it. Commented out, the first browser to connect runs setup.
 #LOUPECAM_SETUP_CODE=
 
+# Where captures go. \`none\` on a device with no storage of its own. A network share and
+# a RAM disk are added by install.sh (--share, --memory-captures).
+#LOUPECAM_CAPTURES=/var/lib/loupecam/captures
+
 # Extra arguments to \`loupecam serve\`, e.g. --mdns-name "Bench scope"
 LOUPECAM_ARGS=
 CONF
@@ -166,6 +197,112 @@ fi
 # level. Both services read this file.
 if [ "$kiosk" = 1 ] && ! grep -q '^LOUPECAM_KIOSK_KEY=' "$ENV_FILE"; then
 	echo "LOUPECAM_KIOSK_KEY=$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')" >>"$ENV_FILE"
+fi
+
+# Set a variable in the service's settings.
+set_env() {
+	sed -i "/^#*$1=/d" "$ENV_FILE"
+	echo "$1=$2" >>"$ENV_FILE"
+}
+
+if [ "$memory" = 1 ]; then
+	# A mount of its own, so captures can't use more RAM than this, and they survive
+	# restarts and updates of LoupeCam.
+	install -d -m 755 /media/loupecam/memory
+	cat >/etc/systemd/system/media-loupecam-memory.mount <<UNIT
+# Installed by LoupeCam's install.sh --memory-captures.
+[Unit]
+Description=RAM disk for LoupeCam captures
+
+[Mount]
+What=tmpfs
+Where=/media/loupecam/memory
+Type=tmpfs
+Options=size=50%,mode=0755,uid=$(id -u loupecam),gid=$(id -g loupecam),noexec,nosuid,nodev
+
+[Install]
+WantedBy=local-fs.target
+UNIT
+	set_env LOUPECAM_MEMORY_DIR /media/loupecam/memory
+	systemctl daemon-reload
+	# Does nothing if it's mounted already: restarting it would lose its files.
+	systemctl enable --now media-loupecam-memory.mount
+fi
+
+if [ -n "$share" ]; then
+	if [ "$share_type" = cifs ]; then helper=mount.cifs package=cifs-utils; else helper=mount.nfs package=nfs-common; fi
+	if ! command -v "$helper" >/dev/null; then
+		command -v apt-get >/dev/null || { echo "$helper is needed for --share; install it and try again" >&2; exit 1; }
+		echo "Installing $package"
+		apt-get install -y --no-install-recommends "$package" >/dev/null
+	fi
+	# The time limits make a file server that has gone away an error, not a hang.
+	options=noexec,nosuid,nodev,noatime,soft
+	if [ "$share_type" = cifs ]; then
+		cred=/etc/loupecam/share.cred
+		if [ -n "$share_credentials" ]; then
+			install -m 600 "$share_credentials" "$cred"
+		elif [ ! -f "$cred" ]; then
+			# This script may itself be stdin (curl | sh), so ask on the terminal.
+			if ! (: </dev/tty) 2>/dev/null; then
+				echo "give the share's user name and password with --share-credentials FILE" >&2
+				exit 1
+			fi
+			printf 'User name for %s: ' "$share" >/dev/tty
+			read -r share_user </dev/tty
+			printf 'Password: ' >/dev/tty
+			stty -echo </dev/tty
+			read -r share_password </dev/tty || true
+			stty echo </dev/tty
+			echo >/dev/tty
+			(
+				umask 077
+				printf 'username=%s\npassword=%s\n' "$share_user" "$share_password" >"$cred"
+			)
+		fi
+		options="$options,credentials=$cred,uid=$(id -u loupecam),gid=$(id -g loupecam),file_mode=0644,dir_mode=0755,echo_interval=5"
+	else
+		options="$options,timeo=50,retrans=2"
+	fi
+	# The automount's directory. Once it's active, this path is the share.
+	[ -d /media/loupecam/network ] || install -d -m 755 /media/loupecam/network
+	cat >/etc/systemd/system/media-loupecam-network.mount <<UNIT
+# Installed by LoupeCam's install.sh --share.
+[Unit]
+Description=Network share for LoupeCam captures
+Wants=network-online.target
+After=network-online.target
+# Keep trying, however long the file server is away.
+StartLimitIntervalSec=0
+
+[Mount]
+What=$(printf '%s' "$share" | sed 's/%/%%/g')
+Where=/media/loupecam/network
+Type=$share_type
+Options=$options
+TimeoutSec=20
+UNIT
+	cat >/etc/systemd/system/media-loupecam-network.automount <<UNIT
+# Installed by LoupeCam's install.sh --share.
+[Unit]
+Description=Network share for LoupeCam captures (mounted when it can be reached)
+
+[Automount]
+Where=/media/loupecam/network
+
+[Install]
+WantedBy=remote-fs.target
+UNIT
+	set_env LOUPECAM_NETWORK_DIR /media/loupecam/network
+	systemctl daemon-reload
+	# Finish with any earlier share first.
+	systemctl stop loupecam.service media-loupecam-network.automount media-loupecam-network.mount 2>/dev/null || true
+	systemctl enable --now media-loupecam-network.automount
+	if ls /media/loupecam/network >/dev/null 2>&1; then
+		echo "Connected to $share"
+	else
+		echo "warning: can't reach $share yet; LoupeCam will keep trying. See: systemctl status media-loupecam-network.mount" >&2
+	fi
 fi
 
 systemctl daemon-reload

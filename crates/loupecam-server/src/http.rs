@@ -3,7 +3,8 @@
 use crate::auth::{self, Role};
 use crate::captures;
 use crate::cast;
-use crate::storage::Location;
+use crate::record::StartError;
+use crate::storage::{self, Location};
 use crate::geometry::{NormRect, display_to_frame};
 use crate::{AppState, WebUi};
 use axum::body::Body;
@@ -336,9 +337,14 @@ async fn patch_settings(
     State(s): State<AppState>,
     Json(patch): Json<serde_json::Value>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    // Updates, calibration and where files are saved are configuration: admins only.
-    if ["updates", "calibration", "storage"].iter().any(|k| patch.get(k).is_some()) {
+    // Updates and calibration are configuration: admins only.
+    if ["updates", "calibration"].iter().any(|k| patch.get(k).is_some()) {
         require(Some(c.0), Role::Admin)?;
+    }
+    // Operators choose among the places the server was set up to save to.
+    if patch.get("storage").is_some() {
+        let next = s.service.shared.state.borrow().settings.patched(&patch).map_err(bad)?;
+        s.storage.validate(&next.storage).map_err(bad)?;
     }
     let settings = s.service.patch(patch).await.map_err(bad)?;
     s.persist(&settings);
@@ -349,46 +355,94 @@ async fn patch_settings(
 #[serde(rename_all = "camelCase")]
 struct CaptureQuery {
     full_resolution: Option<bool>,
-    /// Save here regardless of the `storage.usb` setting.
+    /// Save here regardless of the `storage` settings.
     location: Option<Location>,
 }
 
 async fn capture(_: Operator, State(s): State<AppState>, Query(q): Query<CaptureQuery>) -> ApiResult<Json<captures::CaptureInfo>> {
-    let (full, usb) = {
+    let (full, where_to, need) = {
         let st = s.service.shared.state.borrow();
-        (q.full_resolution.unwrap_or(st.settings.capture.full_resolution), st.settings.storage.usb)
+        let settings = &st.settings;
+        let full = q.full_resolution.unwrap_or(settings.capture.full_resolution);
+        let size = match (&st.device, settings.roi) {
+            (_, Some(r)) if !full => [r.width.into(), r.height.into()],
+            (Some(d), _) => d.resolutions.get(if full { 0 } else { settings.size_index }).copied().unwrap_or_default(),
+            (None, _) => [0, 0],
+        };
+        (full, settings.storage.clone(), captures::max_bytes(&settings.capture, size[0], size[1]))
     };
     // Check the destination before grabbing a frame.
-    s.storage.target_for(usb, q.location).map_err(unavailable)?;
+    let (_, location) = s.storage.target(&where_to, q.location).await.map_err(storage_error)?;
+    s.storage.check_room(location, need).await.map_err(storage_error)?;
     let c = s.service.capture(full).await.map_err(unavailable)?;
-    let (dir, location) = s.storage.target_for(usb, q.location).map_err(unavailable)?;
-    let info = tokio::task::spawn_blocking(move || captures::save(&c, &dir, location))
-        .await
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(info))
+    let still = Arc::new(blocking_io(move || captures::develop(&c)).await.map_err(internal)?);
+    let save = async |dir: std::path::PathBuf, location| {
+        let (still, storage) = (still.clone(), s.storage.clone());
+        storage::file_work(location, move || captures::save(&still, &storage, &dir, location)).await.and_then(|r| r)
+    };
+    // Again, as it may have gone away meanwhile.
+    let (dir, location) = s.storage.target(&where_to, q.location).await.map_err(storage_error)?;
+    let e = match save(dir, location).await {
+        Ok(info) => return Ok(Json(info)),
+        Err(e) => e,
+    };
+    let message = storage::describe(&e, location);
+    if storage::is_full(&e) {
+        return Err(storage_error(storage::Error::Full(location)));
+    }
+    tracing::warn!("{message}");
+    if location == Location::Network {
+        // Show whether it's gone right away.
+        let storage = s.storage.clone();
+        tokio::spawn(async move { storage.test_network(true).await });
+    }
+    // The picture is still here, so it needn't be lost.
+    if q.location.is_none()
+        && let Some((dir, fallback)) = s.storage.fallback(&where_to, location).await
+    {
+        return save(dir, fallback).await.map(Json).map_err(|e| internal(format!("{message}; and {}", storage::describe(&e, fallback))));
+    }
+    Err(internal(message))
 }
 
-/// Captures in every location (internal, and the USB stick when present), newest first.
+fn internal(e: impl ToString) -> ApiError {
+    ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+}
+
+fn storage_error(e: storage::Error) -> ApiError {
+    let status = match e {
+        storage::Error::Full(_) => StatusCode::INSUFFICIENT_STORAGE,
+        storage::Error::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    ApiError(status, e.to_string())
+}
+
+/// Run file work off the async threads.
+async fn blocking_io<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> anyhow::Result<T> {
+    tokio::task::spawn_blocking(f).await?
+}
+
+/// How long listing one location may take, in case the network share stops answering.
+const LIST_LIMIT: Duration = Duration::from_secs(10);
+
+/// Captures in every location that's available, newest first.
 async fn list_captures(State(s): State<AppState>) -> ApiResult<Json<Vec<captures::CaptureEntry>>> {
-    let locations = s.storage.locations();
-    tokio::task::spawn_blocking(move || {
-        let mut all = Vec::new();
-        for (loc, dir) in locations {
-            match captures::list(&dir, loc) {
-                Ok(v) => all.extend(v),
-                // A stick pulled mid-listing shouldn't hide the internal captures.
-                Err(e) if loc == Location::Usb => tracing::warn!("listing {}: {e}", dir.display()),
-                Err(e) => return Err(e),
-            }
+    let lists = s.storage.locations().into_iter().map(|(loc, dir)| async move {
+        let task = blocking_io(move || Ok(captures::list(&dir, loc)?));
+        let r = tokio::time::timeout(LIST_LIMIT, task).await.unwrap_or_else(|_| Err(anyhow::anyhow!("it isn't answering")));
+        (loc, r)
+    });
+    let mut all = Vec::new();
+    for (loc, r) in futures_util::future::join_all(lists).await {
+        match r {
+            Ok(v) => all.extend(v),
+            Err(e) if loc == Location::Internal => return Err(internal(e)),
+            // A stick or share that goes away mid-listing shouldn't hide the rest.
+            Err(e) => tracing::warn!("listing captures ({loc:?}): {e}"),
         }
-        all.sort_by(|a, b| b.modified.cmp(&a.modified));
-        Ok(all)
-    })
-    .await
-    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-    .map(Json)
-    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+    }
+    all.sort_by(|a, b| b.modified.cmp(&a.modified));
+    Ok(Json(all))
 }
 
 #[derive(Deserialize)]
@@ -396,20 +450,22 @@ struct LocationQuery {
     location: Option<Location>,
 }
 
-/// Find a capture by name, in `loc` or (when not given) internal, then USB.
-fn find_capture(s: &AppState, name: &str, loc: Option<Location>) -> ApiResult<std::path::PathBuf> {
-    s.storage
-        .locations()
-        .into_iter()
-        .filter(|(l, _)| loc.is_none_or(|want| want == *l))
-        .find_map(|(_, dir)| captures::resolve(&dir, name))
-        .ok_or(ApiError(StatusCode::NOT_FOUND, "no such capture".into()))
+/// Find a capture by name, in `loc` or (when not given) the first location that has it.
+async fn find_capture(s: &AppState, name: String, loc: Option<Location>) -> ApiResult<(Location, std::path::PathBuf)> {
+    let locations = s.storage.locations();
+    blocking_io(move || {
+        let mut wanted = locations.into_iter().filter(|(l, _)| loc.is_none_or(|want| want == *l));
+        Ok(wanted.find_map(|(l, dir)| Some((l, captures::resolve(&dir, &name)?))))
+    })
+    .await
+    .map_err(internal)?
+    .ok_or(ApiError(StatusCode::NOT_FOUND, "no such capture".into()))
 }
 
 /// A saved capture, with range requests (so videos can be seeked while streaming).
 async fn get_capture(State(s): State<AppState>, Path(name): Path<String>, Query(q): Query<LocationQuery>, req: Request) -> ApiResult<Response> {
     use tower::ServiceExt;
-    let path = find_capture(&s, &name, q.location)?;
+    let (_, path) = find_capture(&s, name, q.location).await?;
     let r = tower_http::services::ServeFile::new(path)
         .oneshot(req)
         .await
@@ -417,9 +473,27 @@ async fn get_capture(State(s): State<AppState>, Path(name): Path<String>, Query(
     Ok(r.map(Body::new))
 }
 
-async fn delete_capture(_: Admin, State(s): State<AppState>, Path(name): Path<String>, Query(q): Query<LocationQuery>) -> ApiResult<StatusCode> {
-    let path = find_capture(&s, &name, q.location)?;
-    tokio::fs::remove_file(path).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+/// Delete a capture: admins only, except in memory, which has to be cleared to be used
+/// again and loses its files at power-off anyway.
+async fn delete_capture(
+    _: Operator,
+    Extension(c): Extension<Caller>,
+    State(s): State<AppState>,
+    Path(name): Path<String>,
+    Query(q): Query<LocationQuery>,
+) -> ApiResult<StatusCode> {
+    if q.location != Some(Location::Memory) {
+        require(Some(c.0), Role::Admin)?;
+    }
+    let (location, path) = find_capture(&s, name, q.location).await?;
+    let storage = s.storage.clone();
+    blocking_io(move || {
+        std::fs::remove_file(path)?;
+        storage.room(location);
+        Ok(())
+    })
+    .await
+    .map_err(internal)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -548,7 +622,7 @@ async fn record_get(State(s): State<AppState>) -> Json<serde_json::Value> {
 struct RecordStart {
     /// Switch the record settings to this preset first.
     preset: Option<crate::settings::RecordPreset>,
-    /// Save here regardless of the `storage.usb` setting.
+    /// Save here regardless of the `storage` settings.
     location: Option<Location>,
 }
 
@@ -560,7 +634,13 @@ async fn record_start(_: Operator, State(s): State<AppState>, body: Option<Json<
         let settings = s.service.patch(json!({ "record": p.settings(&current) })).await.map_err(bad)?;
         s.persist(&settings);
     }
-    s.recorder.start(body.location).await.map(Json).map_err(|e| ApiError(StatusCode::CONFLICT, e))
+    s.recorder.start(body.location).await.map(Json).map_err(|e| {
+        let status = match e {
+            StartError::Full(_) => StatusCode::INSUFFICIENT_STORAGE,
+            StartError::Other(_) => StatusCode::CONFLICT,
+        };
+        ApiError(status, e.to_string())
+    })
 }
 
 /// Stop recording; returns the finished recording (204 if nothing was recording).

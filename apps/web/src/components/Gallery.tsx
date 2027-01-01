@@ -1,17 +1,21 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../api'
-import type { CaptureEntry } from '../types'
+import type { CaptureEntry, Location, StorageStatus } from '../types'
 import { bytesParts } from '../format'
 import { ConfirmButton, Timestamp, UnitValue } from './widgets'
+
+const BADGES: Record<Exclude<Location, 'internal'>, string> = { usb: 'USB', network: 'Network', memory: 'Memory' }
 
 /** Saved captures, newest first. `version` changes trigger a refresh. */
 export function Gallery({
   version,
+  storage,
   canDelete,
   onCount,
 }: {
   version: number | string
-  canDelete: boolean
+  storage: StorageStatus | null
+  canDelete: (location: Location) => boolean
   onCount?: (count: number) => void
 }) {
   const [items, setItems] = useState<CaptureEntry[]>([])
@@ -25,8 +29,13 @@ export function Gallery({
     )
   }, [onCount])
   useEffect(refresh, [refresh, version])
-  if (!items.length) return <p className="hint">No captures yet. Press Capture (or Space) to save a still.</p>
+  const unreachable = storage?.locations.some((l) => l.state === 'unreachable') && (
+    <p className="hint warn">Can’t reach the network share: its files aren’t shown.</p>
+  )
+  if (!items.length) return unreachable || <p className="hint">No captures yet. Press Capture (or Space) to save a still.</p>
   return (
+    <>
+    {unreachable}
     <ul className="gallery">
       {items.slice(0, 50).map((c) => {
         const isVideo = c.name.endsWith('.mp4')
@@ -47,7 +56,7 @@ export function Gallery({
               <span className="gallery-badges">
                 {isVideo && <span className="badge">Video</span>}
                 {isRaw && <span className="badge">RAW</span>}
-                {c.location === 'usb' && <span className="badge badge-accent">USB</span>}
+                {c.location !== 'internal' && <span className="badge badge-accent">{BADGES[c.location]}</span>}
               </span>
             </div>
             <div className="gallery-meta">
@@ -57,7 +66,7 @@ export function Gallery({
                 <a className="gallery-action" href={url} download={c.name} aria-label={`Download ${c.name}`}>
                   Download
                 </a>
-                {canDelete && (
+                {canDelete(c.location) && (
                   <ConfirmButton
                     className="icon"
                     ariaLabel={`Delete ${c.name}`}
@@ -77,5 +86,6 @@ export function Gallery({
         )
       })}
     </ul>
+    </>
   )
 }
