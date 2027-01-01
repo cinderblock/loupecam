@@ -72,7 +72,7 @@ export const api = {
   createKey: (name: string, role: Role) => request<{ key: string; info: KeyInfo }>('POST', '/api/keys', { name, role }),
   deleteKey: (id: string) => request<void>('DELETE', `/api/keys/${encodeURIComponent(id)}`),
   patchSettings: (p: Patch<Settings>) => request<Settings>('PATCH', '/api/settings', p),
-  /** Take a still. `location` overrides where the `storage.usb` setting would save it. */
+  /** Take a still. `location` overrides where the `storage` settings would save it. */
   capture: (location?: Location) => request<CaptureInfo>('POST', '/api/capture' + (location ? `?location=${location}` : '')),
   captures: () => request<CaptureEntry[]>('GET', '/api/captures'),
   deleteCapture: (name: string, location: Location) => request<void>('DELETE', `/api/captures/${encodeURIComponent(name)}?location=${location}`),

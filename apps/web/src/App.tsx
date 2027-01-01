@@ -13,6 +13,7 @@ import { roleLabel, useAccess, type AccessState } from './access'
 import { AccessPanel, AdminGate, Login, SetupWizard } from './components/Access'
 import { RecordButton, RecordPanel } from './components/Record'
 import { CastPanel } from './components/Cast'
+import { LOCATIONS, planSave } from './storage'
 import type { NormRect, ScalePreset } from './types'
 import { useCamera } from './useCamera'
 
@@ -112,13 +113,20 @@ function CameraApp({ access }: { access: AccessState }) {
   const hardwareRoi = dev?.hardwareRoi ?? false
   const activeTool: Tool = !canOperate || !dev ? 'pan' : tool === 'roi' && !hardwareRoi ? 'pan' : tool
 
-  // "USB stick only" with no stick blocks saving, until a stick is inserted or the user
-  // chooses to save on this device for now (which lasts until the next stick).
-  const [localSince, setLocalSince] = useState<number | null>(null)
-  const usbPresent = cam.storage?.usbPresent ?? false
-  const saveLocally = localSince === cam.usbInsertions && !usbPresent
-  const usbBlocked = cam.state?.settings.storage.usb === 'always' && !!cam.storage?.usbDir && !usbPresent && !saveLocally
-  const saveTo = saveLocally ? ('internal' as const) : undefined
+  // When the chosen destination isn't available (and has no fallback), saving is blocked
+  // until it's back, or the user chooses to save somewhere else for now. That lasts until
+  // the destination is back.
+  const [insteadSince, setInsteadSince] = useState<string | null>(null)
+  const storageSettings = cam.state?.settings.storage
+  const plan = storageSettings ? planSave(storageSettings, cam.storage) : null
+  const destinationKey = storageSettings ? `${storageSettings.destination}:${cam.arrivals[storageSettings.destination] ?? 0}` : null
+  const saveTo = plan && !plan.target && plan.instead && insteadSince === destinationKey ? plan.instead : undefined
+  const saveBlocked = !!plan && !plan.target && !saveTo
+  const destination = storageSettings?.destination
+  // Worth seeing without opening the settings: files aren't going where the user chose, or
+  // won't last.
+  const savingTo = plan?.target ?? saveTo
+  const saveNote = savingTo === 'memory' ? 'Saving to memory (temporary)' : plan?.missing && savingTo ? `Saving ${LOCATIONS[savingTo].saved} for now` : null
 
   // The gallery also refreshes when a recording finishes.
   const lastRecording = cam.record?.last?.started ?? ''
@@ -132,18 +140,18 @@ function CameraApp({ access }: { access: AccessState }) {
   }, [calibAt, serial])
 
   const capture = useCallback(async () => {
-    if (busy || usbBlocked || !canOperate || !dev) return
+    if (busy || saveBlocked || !canOperate || !dev) return
     setBusy(true)
     try {
       const c = await api.capture(saveTo)
-      flash(`Saved ${c.name}${c.location === 'usb' ? ' to the USB stick' : ''} (${c.width}×${c.height}, ${formatExposure(c.exposureUs)})`, 'ok')
+      flash(`Saved ${c.name}${c.location === 'internal' && destination === 'internal' ? '' : ` ${LOCATIONS[c.location].saved}`} (${c.width}×${c.height}, ${formatExposure(c.exposureUs)})`, 'ok')
       setGalleryVersion((v) => v + 1)
     } catch (e) {
       flash(`Capture failed: ${(e as Error).message}`, 'error')
     } finally {
       setBusy(false)
     }
-  }, [busy, usbBlocked, canOperate, dev, flash, saveTo])
+  }, [busy, saveBlocked, canOperate, dev, flash, saveTo, destination])
 
   const onRegion = async (t: Tool, r: NormRect) => {
     if (!canOperate) return
@@ -323,25 +331,31 @@ function CameraApp({ access }: { access: AccessState }) {
 
             {!canOperate && <span className="hint view-only-note">View-only access</span>}
 
-            {canOperate && usbBlocked && !cam.record?.active && (
-              <span className="usb-blocked" role="status">
-                <span>No USB stick</span>
-                <Button className="ra-btn" onPress={() => setLocalSince(cam.usbInsertions)}>
-                  Save here for now
-                </Button>
-              </span>
-            )}
-
             <div className="toolbar-actions">
+              {canOperate && saveBlocked && storageSettings && !cam.record?.active && (
+                <span className="save-blocked" role="status">
+                  <span>{LOCATIONS[storageSettings.destination].unavailable}</span>
+                  {plan.instead && (
+                    <Button className="ra-btn" onPress={() => setInsteadSince(destinationKey)}>
+                      Save {LOCATIONS[plan.instead].saved} for now
+                    </Button>
+                  )}
+                </span>
+              )}
+              {canOperate && saveNote && !cam.record?.active && (
+                <span className="save-note" role="status">
+                  {saveNote}
+                </span>
+              )}
               <RecordButton
                 status={cam.record}
                 mode={s?.record.mode}
                 timelapseStills={s?.record.timelapseStills}
-                disabled={!dev || !canOperate || usbBlocked}
+                disabled={!dev || !canOperate || saveBlocked}
                 location={saveTo}
                 onError={flashError}
               />
-              <Button className="ra-btn primary" isDisabled={busy || !dev || !canOperate || usbBlocked} aria-label="Capture still (Space)" onPress={capture}>
+              <Button className="ra-btn primary" isDisabled={busy || !dev || !canOperate || saveBlocked} aria-label="Capture still (Space)" onPress={capture}>
                 {busy ? 'Capturing…' : 'Capture'}
               </Button>
             </div>
@@ -375,11 +389,16 @@ function CameraApp({ access }: { access: AccessState }) {
           )}
           {s && (
             <Section title="Capture" summary={`${s.capture.format.toUpperCase()}${s.capture.fullResolution ? ' · Full res' : ''}`}>
-              <CaptureSettingsPanel s={s} storage={cam.storage} patch={cam.patch} admin={isAdmin} canOperate={canOperate} />
+              <CaptureSettingsPanel s={s} storage={cam.storage} saveTo={saveTo} patch={cam.patch} canOperate={canOperate} />
             </Section>
           )}
           <Section title="Captures" summary={captureCount > 0 ? String(captureCount) : 'Empty'}>
-            <Gallery version={`${galleryVersion}:${lastRecording}`} canDelete={isAdmin} onCount={setCaptureCount} />
+            <Gallery
+              version={`${galleryVersion}:${lastRecording}:${JSON.stringify(cam.arrivals)}`}
+              storage={cam.storage}
+              canDelete={(location) => isAdmin || (canOperate && location === 'memory')}
+              onCount={setCaptureCount}
+            />
           </Section>
           {s && (
             <Section title="Recording" summary={cam.record?.active ? 'Recording' : recordPresetLabel} defaultOpen={false}>
