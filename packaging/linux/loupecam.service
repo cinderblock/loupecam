@@ -1,10 +1,13 @@
 # LoupeCam headless server. Installed by install.sh; settings live in
-# /etc/loupecam/loupecam.env (listen address, token, extra arguments).
+# /etc/loupecam/loupecam.env (listen address, where captures go, extra arguments).
 [Unit]
 Description=LoupeCam microscope camera server
 Documentation=https://github.com/cinderblock/loupecam
 Wants=network-online.target
 After=network-online.target
+# Places for captures (install.sh --share, --memory-captures), if there are any: start
+# after them, and stop before they're unmounted so a recording can be finished.
+After=media-loupecam-memory.mount media-loupecam-network.automount media-loupecam-network.mount
 
 [Service]
 Type=simple
@@ -12,17 +15,19 @@ User=loupecam
 Group=loupecam
 SupplementaryGroups=plugdev
 Environment=LOUPECAM_LISTEN=0.0.0.0:80
+Environment=LOUPECAM_CAPTURES=/var/lib/loupecam/captures
 EnvironmentFile=-/etc/loupecam/loupecam.env
 # Settings and calibration (dirs::config_dir) land in /var/lib/loupecam/config.
 Environment=XDG_CONFIG_HOME=/var/lib/loupecam/config
-ExecStart=/opt/loupecam/loupecam serve --listen ${LOUPECAM_LISTEN} --web-ui embedded --captures /var/lib/loupecam/captures $LOUPECAM_ARGS
+ExecStart=/opt/loupecam/loupecam serve --listen ${LOUPECAM_LISTEN} --web-ui embedded --captures ${LOUPECAM_CAPTURES} $LOUPECAM_ARGS
 Restart=always
 RestartSec=2
 
 StateDirectory=loupecam
 # Self-update replaces the binary in place, then execs it (same PID).
 ReadWritePaths=/opt/loupecam
-# USB sticks for captures are automounted below here (99-loupecam-usb.rules).
+# USB sticks (99-loupecam-usb.rules), a network share and a RAM disk for captures are
+# mounted below here.
 ReadWritePaths=-/media/loupecam
 
 # Port 80 without root.

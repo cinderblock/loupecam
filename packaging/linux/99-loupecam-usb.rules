@@ -1,6 +1,6 @@
 # Mount a USB stick for LoupeCam captures at /media/loupecam/usb, owned by the
 # `loupecam` user, whenever one is plugged in. The server saves there when its
-# `storage.usb` setting says so.
+# "Save to" setting says so.
 #
 # Mounted on demand and unmounted after 2 s idle (an automount), so a stick pulled
 # between captures was cleanly unmounted. FAT32 and exFAT, the usual formats for
