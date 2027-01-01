@@ -378,7 +378,7 @@ async fn capture(_: Operator, State(s): State<AppState>, Query(q): Query<Capture
     let still = Arc::new(blocking_io(move || captures::develop(&c)).await.map_err(internal)?);
     let save = async |dir: std::path::PathBuf, location| {
         let (still, storage) = (still.clone(), s.storage.clone());
-        blocking_io(move || captures::save(&still, &storage, &dir, location)).await
+        storage::file_work(location, move || captures::save(&still, &storage, &dir, location)).await.and_then(|r| r)
     };
     // Again, as it may have gone away meanwhile.
     let (dir, location) = s.storage.target(&where_to, q.location).await.map_err(storage_error)?;

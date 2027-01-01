@@ -32,6 +32,9 @@ const MEMORY_RESERVE: u64 = 800 << 20;
 /// How long the network share may take to answer.
 const NETWORK_LIMIT: Duration = Duration::from_secs(3);
 const NETWORK_INTERVAL: Duration = Duration::from_secs(10);
+/// How long saving to the network share may make no progress. Long enough for a file server
+/// to wake its disks. Linux itself can keep trying for minutes.
+const STALL_LIMIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -126,9 +129,27 @@ pub fn is_full(e: &anyhow::Error) -> bool {
     })
 }
 
+/// Whether `e` was a problem with the files (rather than, say, the encoder).
+pub fn is_io(e: &anyhow::Error) -> bool {
+    e.chain().any(|e| e.is::<io::Error>())
+}
+
 /// `e` as a message that says where saving failed, if it was a problem with the files.
 pub fn describe(e: &anyhow::Error, loc: Location) -> String {
-    if e.chain().any(|e| e.is::<io::Error>()) { format!("can't save {}: {e:#}", loc.phrase()) } else { format!("{e:#}") }
+    if is_io(e) { format!("can't save {}: {e:#}", loc.phrase()) } else { format!("{e:#}") }
+}
+
+/// Run work on files in `loc` off the async threads. If a network share stops answering, this
+/// gives up on it, leaving the work behind to fail (or finish) whenever Linux lets it.
+pub async fn file_work<T: Send + 'static>(loc: Location, f: impl FnOnce() -> T + Send + 'static) -> anyhow::Result<T> {
+    let task = tokio::task::spawn_blocking(f);
+    if loc != Location::Network {
+        return Ok(task.await?);
+    }
+    match tokio::time::timeout(STALL_LIMIT, task).await {
+        Ok(r) => Ok(r?),
+        Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "it stopped answering").into()),
+    }
 }
 
 pub struct Storage {
@@ -368,13 +389,12 @@ impl Storage {
         deadline: tokio::time::Instant,
     ) -> Result<Option<u64>, String> {
         let silent = || Err("it isn't answering".to_string());
-        // A test that got stuck has to come back before another can start.
-        if let Some(rx) = pending {
-            if tokio::time::timeout_at(deadline, rx).await.is_err() {
-                return silent();
-            }
-            *pending = None;
+        // A test that got stuck has to come back before another can start. It has had its
+        // time already, so don't keep anyone waiting for it again.
+        if pending.as_mut().is_some_and(|rx| matches!(rx.try_recv(), Err(oneshot::error::TryRecvError::Empty))) {
+            return silent();
         }
+        *pending = None;
         let (tx, mut rx) = oneshot::channel();
         let me = self.clone();
         // Not a tokio blocking task: the runtime waits for those when shutting down.
@@ -633,13 +653,18 @@ mod tests {
         assert!(t0.elapsed() >= NETWORK_LIMIT && t0.elapsed() < NETWORK_LIMIT * 2);
         assert_eq!(s.state(Location::Network), Some(State::Unreachable));
         assert!(!s.locations().iter().any(|(l, _)| *l == Location::Network), "not listed");
-        // Still stuck: no second test starts, so nothing can succeed.
+        // Still stuck: no second test starts, and nobody waits for the first one again.
+        let t0 = std::time::Instant::now();
         assert!(s.test_network(false).await.is_err());
+        assert!(t0.elapsed() < NETWORK_LIMIT / 2);
 
         // It comes back: the stuck test finishes, and the next one works.
         let reader = std::thread::spawn(move || std::fs::read(fifo));
-        s.test_network(true).await.unwrap();
         reader.join().unwrap().unwrap();
+        while s.test_network(true).await.is_err() {
+            assert!(t0.elapsed() < NETWORK_LIMIT, "never recovered");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         assert_eq!(s.target(&settings, None).await.unwrap().1, Location::Network);
     }
 }

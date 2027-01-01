@@ -234,17 +234,16 @@ impl Recorder {
             None => (None, None),
             Some(_) => {
                 let dir = dir.clone();
-                let made = tokio::task::spawn_blocking(move || -> std::io::Result<(String, File)> {
+                let made = storage::file_work(location, move || -> std::io::Result<(String, File)> {
                     std::fs::create_dir_all(&dir)?;
                     let stem = captures::unique_stem(&dir, &now.strftime("%Y%m%d-%H%M%S").to_string(), "mp4");
                     let name = format!("{stem}.mp4");
                     Ok((name.clone(), File::create(dir.join(&name))?))
                 })
-                .await
-                .map_err(|e| e.to_string())?;
-                match made {
+                .await;
+                match made.and_then(|r| Ok(r?)) {
                     Ok((name, file)) => (Some(name), Some(Fmp4Writer::new(BufWriter::new(file), w, h))),
-                    Err(e) => return fail(format!("creating the video file: {e}")).await,
+                    Err(e) => return fail(format!("creating the video file: {}", storage::describe(&e, location))).await,
                 }
             }
         };
@@ -339,7 +338,7 @@ impl Recorder {
             let storage = self.storage.clone();
             let (enc, writer) = (job.enc.take(), job.writer.take());
             let (w, h) = (job.recording.width, job.recording.height);
-            let r = tokio::task::spawn_blocking(move || {
+            let r = storage::file_work(location, move || {
                 let mut enc = enc;
                 let mut writer = writer;
                 let r = (|| -> anyhow::Result<bool> {
@@ -365,10 +364,13 @@ impl Recorder {
                 (enc, writer, r)
             })
             .await;
-            let Ok((enc, writer, r)) = r else {
-                error = Some("recording task panicked".to_string());
-                ended_by = EndedBy::Error;
-                break;
+            let (enc, writer, r) = match r {
+                Ok(r) => r,
+                Err(e) => {
+                    error = Some(storage::describe(&e, location));
+                    ended_by = EndedBy::Error;
+                    break;
+                }
             };
             (job.enc, job.writer) = (enc, writer);
             if sync {
@@ -389,6 +391,12 @@ impl Recorder {
                 Err(e) => {
                     error = Some(storage::describe(&e, location));
                     ended_by = EndedBy::Error;
+                    if location == Location::Network && storage::is_io(&e) {
+                        // The share is gone. Trying to finish the file would only wait for
+                        // it again, as does closing it, so leave that behind.
+                        let rest = (job.enc.take(), job.writer.take());
+                        tokio::task::spawn_blocking(move || drop(rest));
+                    }
                     break;
                 }
             }
@@ -406,7 +414,7 @@ impl Recorder {
         let timelapse = rs.mode == RecordMode::Timelapse;
         let location = job.recording.location;
         let storage = self.storage.clone();
-        let finished = tokio::task::spawn_blocking(move || -> anyhow::Result<u64> {
+        let finished = storage::file_work(location, move || -> anyhow::Result<u64> {
             let (Some(mut enc), Some(mut writer)) = (enc, writer) else { return Ok(0) };
             write(&mut writer, &enc.finish()?, timelapse)?;
             let file = writer.finish()?.into_inner().map_err(|e| e.into_error())?;
@@ -415,10 +423,11 @@ impl Recorder {
             Ok(file.metadata()?.len())
         })
         .await;
-        match finished {
-            Ok(Ok(bytes)) => job.recording.bytes = bytes,
-            Ok(Err(e)) => error = error.or(Some(format!("finishing the video: {}", storage::describe(&e, location)))),
-            Err(e) => error = error.or(Some(e.to_string())),
+        match finished.and_then(|r| r) {
+            // Nothing to finish: no video, or it was left behind with a share that's gone.
+            Ok(0) => {}
+            Ok(bytes) => job.recording.bytes = bytes,
+            Err(e) => error = error.or(Some(format!("finishing the video: {}", storage::describe(&e, location)))),
         }
         if error.is_some() {
             ended_by = EndedBy::Error;
