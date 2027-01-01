@@ -151,14 +151,21 @@ struct ServeArgs {
     /// directory containing the built UI.
     #[arg(long)]
     web_ui: Option<String>,
-    /// Directory for saved captures.
+    /// Directory for saved captures. `none` on a device with no storage of its own.
     #[arg(long)]
-    captures: Option<PathBuf>,
-    /// Where a USB stick for captures appears (the `storage.usb` setting chooses whether
-    /// to use it) [default on Linux: /media/loupecam/usb, where the packaging automounts
+    captures: Option<String>,
+    /// Where a USB stick for captures appears (the `storage` settings choose whether to
+    /// use it) [default on Linux: /media/loupecam/usb, where the packaging automounts
     /// sticks]. `none` to disable.
     #[arg(long, env = "LOUPECAM_USB_DIR")]
     usb_dir: Option<String>,
+    /// Where a network share for captures is mounted. `none` to disable, the default.
+    #[arg(long, env = "LOUPECAM_NETWORK_DIR")]
+    network_dir: Option<String>,
+    /// A RAM disk (tmpfs) for captures, on Linux. Files there are lost at power-off. `none`
+    /// to disable, the default.
+    #[arg(long, env = "LOUPECAM_MEMORY_DIR")]
+    memory_dir: Option<String>,
     /// Don't load or save settings.
     #[arg(long)]
     no_persist: bool,
@@ -498,6 +505,7 @@ fn discover(timeout: Duration) -> Result<()> {
 }
 
 fn serve(a: ServeArgs) -> Result<()> {
+    use loupecam_server::storage::Dirs;
     use loupecam_server::{Config, Server, WebUi};
     let web = match a.web_ui.as_deref() {
         None => WebUi::Disabled,
@@ -508,6 +516,24 @@ fn serve(a: ServeArgs) -> Result<()> {
         Some(dir) => WebUi::Dir(PathBuf::from(dir)),
     };
     let setup_code = a.setup_code.map(|c| if c.trim().is_empty() { loupecam_server::auth::random_setup_code() } else { c });
+    // An option that's a directory, or `none`.
+    let dir = |arg: Option<String>, default: Option<PathBuf>| match arg.as_deref() {
+        None => default,
+        Some("" | "none") => None,
+        Some(d) => Some(PathBuf::from(d)),
+    };
+    let storage = Dirs {
+        internal: dir(a.captures, Some(Config::default_captures_dir())),
+        usb: dir(a.usb_dir, Dirs::default_usb()),
+        network: dir(a.network_dir, None),
+        memory: dir(a.memory_dir, None),
+    };
+    if storage.memory.is_some() && !cfg!(target_os = "linux") {
+        bail!("--memory-dir needs a Linux RAM disk (tmpfs)");
+    }
+    if storage.internal.is_none() && storage.usb.is_none() && storage.network.is_none() && storage.memory.is_none() {
+        bail!("--captures none needs somewhere else to save: --usb-dir, --network-dir or --memory-dir");
+    }
     let cfg = Config {
         listen: a.listen,
         token: a.token,
@@ -516,12 +542,7 @@ fn serve(a: ServeArgs) -> Result<()> {
         kiosk_key: a.kiosk_key,
         display_token: a.display_token,
         web,
-        captures_dir: a.captures.unwrap_or_else(Config::default_captures_dir),
-        usb_dir: match a.usb_dir.as_deref() {
-            None => Config::default_usb_dir(),
-            Some("" | "none") => None,
-            Some(d) => Some(PathBuf::from(d)),
-        },
+        storage,
         settings_file: if a.no_persist { None } else { Config::default_settings_file() },
         self_update: !a.no_update_check,
         announce: (!a.no_mdns).then_some(loupecam_server::mdns::Announce { name: a.mdns_name }),
@@ -529,9 +550,9 @@ fn serve(a: ServeArgs) -> Result<()> {
     };
     let rt = tokio::runtime::Runtime::new()?;
     let restart = rt.block_on(async move {
-        let captures_dir = cfg.captures_dir.clone();
+        let captures = cfg.storage.internal.as_ref().map_or(String::new(), |d| format!(" (captures in {})", d.display()));
         let server = Server::start(cfg).await?;
-        println!("loupecam serving on http://{} (captures in {})", server.addr, captures_dir.display());
+        println!("loupecam serving on http://{}{captures}", server.addr);
         let restart = tokio::select! {
             r = tokio::signal::ctrl_c() => { r?; false }
             () = server.restart_requested() => true,

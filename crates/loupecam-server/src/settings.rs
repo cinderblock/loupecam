@@ -3,6 +3,7 @@
 //! Clients change settings with JSON merge patches (RFC 7396): send only the fields to
 //! change, `null` to clear an optional one.
 
+use crate::storage::Location;
 use loupecam::{Gain, Model, PixelMode, Roi, StreamConfig};
 use loupecam::protocol::model::CameraProfile;
 use loupecam_isp::tone::{ToneCurve, Transfer};
@@ -189,23 +190,36 @@ pub struct CaptureSettings {
 }
 
 /// Where captures and recordings are saved.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StorageSettings {
-    pub usb: UsbMode,
+    pub destination: Location,
+    /// Where to save when the destination (a USB stick or network share) isn't available.
+    /// `None` = don't: capturing and recording fail.
+    pub fallback: Option<Fallback>,
 }
 
-/// Whether to save to a USB stick (see [`crate::storage`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+impl Default for StorageSettings {
+    fn default() -> Self {
+        StorageSettings { destination: Location::Internal, fallback: None }
+    }
+}
+
+/// The locations that don't come and go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum UsbMode {
-    /// Always the internal captures directory.
-    #[default]
-    Off,
-    /// The stick when one is inserted, else internal.
-    WhenAvailable,
-    /// Only the stick: capturing and recording fail without one.
-    Always,
+pub enum Fallback {
+    Internal,
+    Memory,
+}
+
+impl From<Fallback> for Location {
+    fn from(f: Fallback) -> Location {
+        match f {
+            Fallback::Internal => Location::Internal,
+            Fallback::Memory => Location::Memory,
+        }
+    }
 }
 
 /// How recordings are made. The presets fill these in; any field can be changed.
@@ -551,6 +565,21 @@ impl Settings {
     }
 }
 
+/// Convert a settings file saved by an older version. Without this, one unknown field
+/// would lose every setting in it.
+pub fn upgrade(saved: &mut serde_json::Value) {
+    // Up to 0.3.2, `storage.usb` said whether to use a USB stick.
+    if let Some(storage) = saved.get_mut("storage")
+        && let Some(usb) = storage.get("usb")
+    {
+        *storage = match usb.as_str() {
+            Some("whenAvailable") => serde_json::json!({ "destination": "usb", "fallback": "internal" }),
+            Some("always") => serde_json::json!({ "destination": "usb", "fallback": null }),
+            _ => serde_json::json!({ "destination": "internal", "fallback": null }),
+        };
+    }
+}
+
 /// RFC 7396 JSON merge patch.
 fn merge(target: &mut serde_json::Value, patch: &serde_json::Value) {
     use serde_json::Value;
@@ -592,6 +621,29 @@ mod tests {
         let j = serde_json::to_value(&s).unwrap();
         assert_eq!(j["antiFlicker"], "off");
         assert_eq!(j["tone"]["curve"], "srgb");
+    }
+
+    #[test]
+    fn upgrades_old_storage_settings() {
+        for (usb, destination, fallback) in [
+            ("off", Location::Internal, None),
+            ("whenAvailable", Location::Usb, Some(Fallback::Internal)),
+            ("always", Location::Usb, None),
+        ] {
+            // A whole file, as 0.3.2 saved it.
+            let mut saved = serde_json::to_value(Settings { exposure_us: 1234, ..Settings::default() }).unwrap();
+            saved["storage"] = json!({ "usb": usb });
+            assert!(Settings::default().patched(&saved).is_err());
+            upgrade(&mut saved);
+            let s = Settings::default().patched(&saved).unwrap();
+            assert_eq!(s.storage, StorageSettings { destination, fallback });
+            assert_eq!(s.exposure_us, 1234, "the other settings are kept");
+            // Current files are left alone.
+            let current = serde_json::to_value(&s).unwrap();
+            let mut again = current.clone();
+            upgrade(&mut again);
+            assert_eq!(again, current);
+        }
     }
 
     #[test]

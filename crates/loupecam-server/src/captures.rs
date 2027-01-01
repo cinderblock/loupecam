@@ -1,10 +1,11 @@
 //! Developing and saving captured stills.
 
 use crate::service::Captured;
-use crate::settings::CaptureFormat;
-use crate::storage::Location;
+use crate::settings::{CaptureFormat, CaptureSettings};
+use crate::storage::{self, Location, Storage};
 use loupecam_isp::encode::{self, Format};
 use serde::Serialize;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize)]
@@ -23,10 +24,29 @@ pub struct CaptureInfo {
     pub location: Location,
 }
 
-/// Develop, encode and write a capture into `dir` (which is at `location`). Runs on a
-/// blocking thread.
-pub fn save(c: &Captured, dir: &Path, location: Location) -> anyhow::Result<CaptureInfo> {
-    std::fs::create_dir_all(dir)?;
+/// A still, developed and encoded, ready to save.
+pub struct Developed {
+    bytes: Vec<u8>,
+    /// The raw data as a TIFF, if it's to be saved too.
+    raw: Option<Vec<u8>>,
+    extension: &'static str,
+    width: u32,
+    height: u32,
+    exposure_us: f64,
+    gain: f32,
+    taken: jiff::Zoned,
+}
+
+/// The most space a still of `width` × `height` could take with these settings: its size
+/// before compression.
+pub fn max_bytes(s: &CaptureSettings, width: u32, height: u32) -> u64 {
+    let sixteen_bit = s.sixteen_bit && s.format != CaptureFormat::Jpeg;
+    let per_pixel = if sixteen_bit { 6 } else { 3 } + if s.save_raw { 2 } else { 0 };
+    width as u64 * height as u64 * per_pixel
+}
+
+/// Develop and encode a capture. Runs on a blocking thread.
+pub fn develop(c: &Captured) -> anyhow::Result<Developed> {
     let s = &c.settings.capture;
     let p = c.settings.develop_params(&c.frame, s.demosaic, &c.calibration);
     let format = match s.format {
@@ -35,36 +55,71 @@ pub fn save(c: &Captured, dir: &Path, location: Location) -> anyhow::Result<Capt
         CaptureFormat::Jpeg => Format::Jpeg { quality: s.jpeg_quality },
     };
     let raw = &c.frame.raw;
-    let (bytes, w, h) = if s.sixteen_bit && !matches!(format, Format::Jpeg { .. }) {
+    let (bytes, width, height) = if s.sixteen_bit && !matches!(format, Format::Jpeg { .. }) {
         let img = loupecam_isp::develop16(raw, &p);
         (encode::encode16(&img, format)?, img.width, img.height)
     } else {
         let img = loupecam_isp::develop(raw, &p);
         (encode::encode8(&img, format)?, img.width, img.height)
     };
-    let now = jiff::Zoned::now();
-    let stem = unique_stem(dir, &now.strftime("%Y%m%d-%H%M%S").to_string(), format.extension());
-    let name = format!("{stem}.{}", format.extension());
-    std::fs::write(dir.join(&name), &bytes)?;
-    let raw_name = if s.save_raw {
+    Ok(Developed {
+        bytes,
+        raw: s.save_raw.then(|| encode::raw_tiff(raw)).transpose()?,
+        extension: format.extension(),
+        width,
+        height,
+        exposure_us: c.exposure_us,
+        gain: c.gain,
+        taken: jiff::Zoned::now(),
+    })
+}
+
+/// Write a still into `dir` (which is at `location`), if there's room. When this returns
+/// successfully, the files are on the disk (or the file server). Runs on a blocking thread.
+pub fn save(d: &Developed, storage: &Storage, dir: &Path, location: Location) -> anyhow::Result<CaptureInfo> {
+    let need = d.bytes.len() + d.raw.as_ref().map_or(0, Vec::len);
+    if storage.room(location).is_some_and(|room| room < need as u64) {
+        return Err(storage::Error::Full(location).into());
+    }
+    std::fs::create_dir_all(dir)?;
+    let stem = unique_stem(dir, &d.taken.strftime("%Y%m%d-%H%M%S").to_string(), d.extension);
+    let name = format!("{stem}.{}", d.extension);
+    write_synced(&dir.join(&name), &d.bytes)?;
+    let mut raw_name = None;
+    if let Some(raw) = &d.raw {
         let n = format!("{stem}.raw.tiff");
-        std::fs::write(dir.join(&n), encode::raw_tiff(raw)?)?;
-        Some(n)
-    } else {
-        None
-    };
-    tracing::info!(file = %name, "saved capture");
+        if let Err(e) = write_synced(&dir.join(&n), raw) {
+            let _ = std::fs::remove_file(dir.join(&name));
+            return Err(e.into());
+        }
+        raw_name = Some(n);
+    }
+    storage.room(location);
+    tracing::info!(file = %name, ?location, "saved capture");
     Ok(CaptureInfo {
         name,
         raw_name,
-        width: w,
-        height: h,
-        bytes: bytes.len() as u64,
-        exposure_us: c.exposure_us,
-        gain: c.gain,
-        taken: now.timestamp().to_string(),
+        width: d.width,
+        height: d.height,
+        bytes: d.bytes.len() as u64,
+        exposure_us: d.exposure_us,
+        gain: d.gain,
+        taken: d.taken.timestamp().to_string(),
         location,
     })
+}
+
+/// Write a file and wait until it's stored: a network share can report that it couldn't be
+/// only then. Leaves nothing behind on failure, if it can help it.
+fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let r = std::fs::File::create(path).and_then(|mut f| {
+        f.write_all(bytes)?;
+        f.sync_all()
+    });
+    if r.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    r
 }
 
 /// `stem`, or `stem-2`, `stem-3`… if a file with that stem already exists.

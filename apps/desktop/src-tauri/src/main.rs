@@ -48,8 +48,7 @@ fn main() {
         kiosk_key: None,
         display_token: None,
         web: web_ui(),
-        captures_dir: captures_dir.clone(),
-        usb_dir: None,
+        storage: loupecam_server::storage::Dirs { internal: Some(captures_dir.clone()), ..Default::default() },
         settings_file: Config::default_settings_file(),
         // The Tauri updater owns updates for the desktop app.
         self_update: false,
