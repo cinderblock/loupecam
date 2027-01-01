@@ -550,23 +550,40 @@ fn serve(a: ServeArgs) -> Result<()> {
     };
     let rt = tokio::runtime::Runtime::new()?;
     let restart = rt.block_on(async move {
+        let stop = stop_signal()?;
         let captures = cfg.storage.internal.as_ref().map_or(String::new(), |d| format!(" (captures in {})", d.display()));
         let server = Server::start(cfg).await?;
         println!("loupecam serving on http://{}{captures}", server.addr);
         let restart = tokio::select! {
-            r = tokio::signal::ctrl_c() => { r?; false }
+            r = stop => { r?; false }
             () = server.restart_requested() => true,
         };
         println!("{}", if restart { "update installed; restarting" } else { "shutting down" });
         server.stop().await?;
         anyhow::Ok(restart)
     })?;
-    drop(rt);
+    // Don't wait for work stuck on a network share that's gone.
+    rt.shutdown_timeout(std::time::Duration::from_secs(2));
     if restart {
         // Only returns on failure.
         return Err(loupecam_update::restart().into());
     }
     Ok(())
+}
+
+/// Resolves when asked to stop: Ctrl-C, or SIGTERM from a service manager such as systemd.
+fn stop_signal() -> std::io::Result<impl Future<Output = std::io::Result<()>>> {
+    #[cfg(unix)]
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    Ok(async move {
+        #[cfg(unix)]
+        tokio::select! {
+            r = tokio::signal::ctrl_c() => r,
+            _ = term.recv() => Ok(()),
+        }
+        #[cfg(not(unix))]
+        tokio::signal::ctrl_c().await
+    })
 }
 
 #[derive(Subcommand)]

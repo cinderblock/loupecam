@@ -231,14 +231,21 @@ impl Server {
     }
 
     /// Stop serving and release the camera.
-    pub async fn stop(self) -> std::io::Result<()> {
+    pub async fn stop(mut self) -> std::io::Result<()> {
         if let Some(a) = self.announcer {
             a.stop().await;
         }
         // Finish any recording before the camera goes away.
         self.state.recorder.stop().await;
         let _ = self.shutdown.send(());
-        let r = self.task.await.map_err(std::io::Error::other)?;
+        // Let requests finish, but live views and event streams never do.
+        let r = match tokio::time::timeout(std::time::Duration::from_secs(2), &mut self.task).await {
+            Ok(r) => r.map_err(std::io::Error::other)?,
+            Err(_) => {
+                self.task.abort();
+                Ok(())
+            }
+        };
         self.state.auth.flush();
         let service = self.state.service.clone();
         tokio::task::spawn_blocking(move || service.shutdown()).await.map_err(std::io::Error::other)?;
