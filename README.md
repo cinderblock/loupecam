@@ -184,9 +184,9 @@ setup then asks for the code.
 | Configuration locked | anyone | only `loupecam access` on the server |
 | Passworded | access or admin password | admin password, or locked |
 
-"Configuration" covers access and security, updates, calibration, where files are saved,
-and deleting captures. Everything else (exposure, white balance, ROI, captures,
-recording) is "using the camera".
+"Configuration" covers access and security, updates, calibration, and deleting
+captures (except from memory). Everything else (exposure, white balance, ROI, captures,
+recording, where files are saved) is "using the camera".
 
 Browsers log in with a password and get a session cookie. Clients that can't log in
 (Home Assistant, OctoPrint, scripts) use **API keys**, created by an admin under
@@ -343,28 +343,65 @@ cargo run -p loupecam-cli -- serve --simulate-camera &
 cargo run -p loupecam-cli --features kiosk-window -- kiosk --window
 ```
 
-### Saving to a USB stick
+### Where captures are saved
 
-Captures and recordings can go to a USB stick instead of the server's own storage. The
-**Save to** setting (web UI → Capture, or the kiosk's Settings; `storage.usb` in the API)
-has three choices:
+Captures and recordings can go to the server's own storage, a USB stick, a network share,
+or memory. Choose with **Save to** (web UI → Capture, or the kiosk's Settings), which
+lists the places this server has and how much room is left. Anyone who can operate the
+camera can change it.
 
-| Choice | `storage.usb` | |
+| Save to | `storage.destination` | |
 | --- | --- | --- |
-| This device | `off` | The captures directory (the default) |
-| USB stick, when inserted | `whenAvailable` | The stick if one is in, else the captures directory |
-| USB stick only | `always` | Only the stick. Without one, Snap/Capture and Record are greyed out under a "No USB stick" notice, which offers **Save on this device** until a stick is inserted |
+| This device | `internal` | The captures directory (the default) |
+| USB stick | `usb` | A `LoupeCam` folder on the stick |
+| Network share | `network` | An SMB or NFS share |
+| Memory | `memory` | A RAM disk. **Files are lost when the machine restarts or loses power**, so download them first |
 
-API clients can override the setting per request: `POST /api/capture?location=internal`
-or `POST /api/record/start` with `{"location": "internal"}` (or `"usb"`). Files go in a
-`LoupeCam` folder on the stick. The gallery lists both places (USB files
-are marked) and can download from either. A recording keeps the place it started in.
+A USB stick or network share can be missing. `storage.fallback` says what happens then:
+`null` stops capturing and recording and says so (the web UI and kiosk offer to save
+somewhere else for now), and `internal` or `memory` saves there instead. A still that
+fails to save because the share went away goes to the fallback too. Files saved to
+the fallback stay there: they aren't moved when the stick or share comes back. A recording
+keeps the place it started in.
 
-On Linux the service installer sets this up. A udev rule mounts FAT32 or exFAT sticks
-at `/media/loupecam/usb` when needed, and unmounts them again after 2 s idle, so pulling
-a stick out between captures is safe. Don't pull it during a recording. Elsewhere, point
-`--usb-dir` (or `LOUPECAM_USB_DIR`) at the folder where the stick appears, e.g.
-`E:\` on Windows. `--usb-dir none` turns the feature off.
+When a place is full, a recording ends by itself with the video finished properly
+(`endedBy` is `full` in `GET /api/record`), and a still is refused (`507`) before it's
+taken. LoupeCam never deletes files to make room. The gallery lists the files in every
+place that's available. Deleting needs an admin, except in memory.
+
+`GET /api/storage` has each place's `state` and `freeBytes` (less a small reserve). API
+clients can override the setting per request: `POST /api/capture?location=internal`, or
+`POST /api/record/start` with `{"location": "internal"}`.
+
+**USB stick.** On Linux the service installer sets this up. A udev rule mounts FAT32 or
+exFAT sticks at `/media/loupecam/usb` when needed, and unmounts them again after 2 s idle.
+Wait a few seconds after a capture before pulling the stick out, and don't pull it during
+a recording.
+Elsewhere, point `--usb-dir` (or `LOUPECAM_USB_DIR`) at the folder where the stick
+appears, e.g. `E:\` on Windows. `--usb-dir none` turns the feature off.
+
+**Network share.** Linux mounts the share, so LoupeCam never has its password. Re-run the
+installer to add one:
+
+```sh
+sudo sh install.sh --share //nas/loupecam     # SMB: asks for the user name and password
+sudo sh install.sh --share nas:/srv/loupecam  # NFS: the `loupecam` user must be able to write
+```
+
+If the file server stops answering, the live view and gallery keep working. A recording
+going to it gives up after 30 s; what had reached the share still plays.
+To use a share you mount yourself, point `--network-dir` (or `LOUPECAM_NETWORK_DIR`) at
+it. On Linux that has to be the mount point itself, mounted `soft`.
+
+**Memory.** `install.sh --memory-captures` adds a RAM disk of up to half the RAM. Files
+there survive restarts and updates of LoupeCam, but not of the machine. LoupeCam also
+keeps 800 MB of RAM available, so this needs at least 2 GB, and 4 GB is better. To use
+another tmpfs, set `--memory-dir` (or `LOUPECAM_MEMORY_DIR`).
+
+On a device with no storage of its own, set `LOUPECAM_CAPTURES=none` in
+`/etc/loupecam/loupecam.env` to leave out **This device**. Settings, calibration, and
+passwords are still kept in `/var/lib/loupecam`, which has to be somewhere permanent, and
+not on a share that other people can read.
 
 ### Finding cameras on the network
 
